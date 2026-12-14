@@ -15,8 +15,8 @@ android {
     applicationId = "com.amka.ubayusuf"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0.0"
+    versionCode = (project.findProperty("amkaVersionCode") as String?)?.toIntOrNull() ?: 1
+    versionName = (project.findProperty("amkaVersionName") as String?) ?: "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
