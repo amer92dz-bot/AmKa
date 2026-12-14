@@ -1,0 +1,947 @@
+package com.amka.ubayusuf.ui
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.amka.ubayusuf.R
+import com.amka.ubayusuf.core.firebase.AmKaResult
+import com.amka.ubayusuf.core.preferences.AppLanguage
+import com.amka.ubayusuf.core.preferences.LocalContact
+import com.amka.ubayusuf.core.preferences.ThemeMode
+import com.amka.ubayusuf.core.preferences.UserPreferences
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import com.amka.ubayusuf.data.auth.AccountGateState
+import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
+import com.amka.ubayusuf.data.auth.ContactLookupOutcome
+import com.amka.ubayusuf.data.local.ConversationEntity
+import com.amka.ubayusuf.data.local.MessageEntity
+import com.amka.ubayusuf.data.messaging.AttachmentReadOutcome
+import com.amka.ubayusuf.data.messaging.ChatRelayRepository
+import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
+import com.amka.ubayusuf.data.messaging.SafetyNumberInfo
+import com.amka.ubayusuf.data.remote.FamilyMemberOverview
+import com.amka.ubayusuf.data.remote.UserProfileDoc
+import com.amka.ubayusuf.data.update.ApkPrepareAndInstallOutcome
+import com.amka.ubayusuf.data.update.AppUpdateCheckOutcome
+import com.amka.ubayusuf.data.update.AppUpdateInstallState
+import com.amka.ubayusuf.data.update.AppUpdateMetadata
+import com.amka.ubayusuf.data.update.AppUpdateRepository
+import com.amka.ubayusuf.ui.chat.PendingAttachmentPreview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+enum class ContactLookupErrorReason {
+  NOT_FOUND,
+  UNAPPROVED,
+  SELF_NOT_ALLOWED,
+  BLOCKED_OR_UNAUTHORIZED,
+  OWN_USERNAME_REQUIRED,
+  INVALID_FORMAT,
+  GENERIC,
+}
+
+sealed interface ContactLookupUiState {
+  data object Idle : ContactLookupUiState
+  data object Searching : ContactLookupUiState
+  data class Found(val profile: UserProfileDoc) : ContactLookupUiState
+  data class Error(
+    val reason: ContactLookupErrorReason,
+    val detail: String? = null,
+  ) : ContactLookupUiState
+}
+
+data class ActiveConversationTarget(
+  val conversationId: String,
+  val peerUid: String,
+  val peerName: String,
+)
+
+data class ActiveConversationUi(
+  val conversationId: String,
+  val peerUid: String,
+  val peerName: String,
+  val conversation: ConversationEntity?,
+  val messages: List<MessageEntity>,
+  val safetyNumberInfo: SafetyNumberInfo?,
+  val isPeerTyping: Boolean = false,
+)
+
+data class AppUiState(
+  val preferences: UserPreferences = UserPreferences(),
+  val gateState: AccountGateState = AccountGateState.Loading,
+  val isFirebaseConfigured: Boolean = false,
+  val isLocalVaultReady: Boolean = false,
+  val isBusy: Boolean = false,
+  val errorMessage: String? = null,
+  val statusMessage: String? = null,
+  val familyOverviews: List<FamilyMemberOverview> = emptyList(),
+  val localContacts: List<LocalContact> = emptyList(),
+  val contactLookupState: ContactLookupUiState = ContactLookupUiState.Idle,
+  val adminDirectory: List<UserProfileDoc> = emptyList(),
+  val conversations: List<ConversationEntity> = emptyList(),
+  val activeConversation: ActiveConversationUi? = null,
+  val pendingAttachment: PendingAttachmentPreview? = null,
+  val updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
+  val showUpdateDialog: Boolean = false,
+)
+
+private data class FeedbackState(
+  val isBusy: Boolean = false,
+  val errorMessage: String? = null,
+  val statusMessage: String? = null,
+)
+
+private data class PendingAttachmentDraft(
+  val preview: PendingAttachmentPreview,
+  val bytes: ByteArray,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppViewModel(
+  private val prefsRepo: UserPreferencesRepository,
+  private val authRepo: AuthAndAccountRepository,
+  private val chatRepo: ChatRelayRepository,
+  private val isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
+  private val attachmentStorage: LocalAttachmentStorage? = null,
+  private val updateRepo: AppUpdateRepository? = null,
+) : ViewModel() {
+
+  private val feedback = MutableStateFlow(FeedbackState())
+  private val activeTarget = MutableStateFlow<ActiveConversationTarget?>(null)
+  private val safetyNumberState = MutableStateFlow<SafetyNumberInfo?>(null)
+  private val pendingAttachmentDraft = MutableStateFlow<PendingAttachmentDraft?>(null)
+  private val contactLookupStateFlow = MutableStateFlow<ContactLookupUiState>(ContactLookupUiState.Idle)
+  private val updateInstallStateFlow = MutableStateFlow<AppUpdateInstallState>(AppUpdateInstallState.Idle)
+  private val showUpdateDialogFlow = MutableStateFlow(false)
+
+  private var lastOnlineSessionProfile: UserProfileDoc? = null
+  private var typingClearJob: Job? = null
+  private var activeTypingTarget: ActiveConversationTarget? = null
+  private var lastTypingSentAtMs: Long = 0L
+  private var updateDownloadJob: Job? = null
+  private var autoUpdateCheckedUid: String? = null
+
+  private val gateFlow: StateFlow<AccountGateState> =
+    authRepo
+      .observeGateState()
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountGateState.Loading)
+
+  init {
+    viewModelScope.launch {
+      authRepo.authUidFlow
+        .distinctUntilChanged()
+        .collect { uid ->
+          if (uid != null) {
+            launch { authRepo.refreshCurrentUserPhotoUrlSilently() }
+          }
+        }
+    }
+
+    viewModelScope.launch {
+      gateFlow
+        .map { (it as? AccountGateState.Approved)?.profile?.uid }
+        .distinctUntilChanged()
+        .collect { approvedUid ->
+          if (approvedUid == null) {
+            autoUpdateCheckedUid = null
+            updateDownloadJob?.cancel()
+            updateDownloadJob = null
+            showUpdateDialogFlow.value = false
+            updateInstallStateFlow.value = AppUpdateInstallState.Idle
+          } else if (autoUpdateCheckedUid != approvedUid) {
+            autoUpdateCheckedUid = approvedUid
+            checkForUpdates(manual = false)
+          }
+        }
+    }
+
+    viewModelScope.launch {
+      combine(
+        gateFlow.map { it as? AccountGateState.Approved }.distinctUntilChanged(),
+        isAppForegroundFlow,
+      ) { approved, isForeground ->
+        approved?.profile to isForeground
+      }
+        .distinctUntilChanged()
+        .collectLatest { (profile, isForeground) ->
+          if (profile != null && isForeground) {
+            lastOnlineSessionProfile = profile
+            authRepo.setOwnPresence(
+              uid = profile.uid,
+              isOnline = true,
+              hideOnlineStatus = profile.hideOnlineStatus,
+              hideLastSeen = profile.hideLastSeen,
+            )
+            while (true) {
+              delay(PRESENCE_HEARTBEAT_MS)
+              authRepo.setOwnPresence(
+                uid = profile.uid,
+                isOnline = true,
+                hideOnlineStatus = profile.hideOnlineStatus,
+                hideLastSeen = profile.hideLastSeen,
+              )
+            }
+          } else {
+            val prevProfile = profile ?: lastOnlineSessionProfile
+            if (prevProfile != null) {
+              clearTypingIndicator()
+              authRepo.setOwnPresence(
+                uid = prevProfile.uid,
+                isOnline = false,
+                hideOnlineStatus = prevProfile.hideOnlineStatus,
+                hideLastSeen = prevProfile.hideLastSeen,
+              )
+              if (profile == null) {
+                lastOnlineSessionProfile = null
+              }
+            }
+          }
+        }
+    }
+  }
+
+  private val vaultReadyFlow: StateFlow<Boolean> =
+    authRepo.authUidFlow
+      .map { uid ->
+        if (uid == null) {
+          chatRepo.stopSync()
+          authRepo.closeLocalVaultSession()
+          false
+        } else {
+          authRepo.ensureLocalVaultOpenForUser(uid)
+        }
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+  private val conversationsFlow =
+    combine(gateFlow, vaultReadyFlow) { gate, vaultReady ->
+        if (gate is AccountGateState.Approved && vaultReady) gate.profile.uid else null
+      }
+      .flatMapLatest { uid -> chatRepo.observeConversations(uid) }
+
+  private val localContactsFlow =
+    gateFlow
+      .map { (it as? AccountGateState.Approved)?.profile?.uid }
+      .distinctUntilChanged()
+      .flatMapLatest { uid -> prefsRepo.observeLocalContacts(uid) }
+
+  private val adminDirectoryFlow =
+    gateFlow
+      .map { gate ->
+        if (gate is AccountGateState.Approved && gate.isAdmin) gate.profile.uid else null
+      }
+      .distinctUntilChanged()
+      .flatMapLatest { adminUid ->
+        if (adminUid == null) flowOf(emptyList())
+        else authRepo.observeDirectoryMembers(adminUid, isAdmin = true)
+      }
+
+  private val knownPeerOverviewsFlow =
+    combine(gateFlow, localContactsFlow, conversationsFlow) { gate, contacts, convs ->
+      val uid = (gate as? AccountGateState.Approved)?.profile?.uid
+      Triple(uid, contacts, convs)
+    }.flatMapLatest { (uid, contacts, convs) ->
+      if (uid == null) {
+        chatRepo.stopSync()
+        activeTarget.value = null
+        safetyNumberState.value = null
+        contactLookupStateFlow.value = ContactLookupUiState.Idle
+        flowOf(emptyList())
+      } else {
+        chatRepo.startSyncForUser(uid, viewModelScope)
+        val peerUids =
+          (contacts.map { it.uid } + convs.map { it.peerUid })
+            .filter { it.isNotBlank() && it != uid }
+            .distinct()
+        authRepo.observeKnownPeerOverviews(
+          currentUid = uid,
+          peerUids = peerUids,
+          fallbackContacts = contacts.associateBy { it.uid },
+        ).map { overviews ->
+          authRepo.cacheApprovedMembersLocally(uid, overviews)
+          overviews
+        }
+      }
+    }
+
+  private val activeConversationFlow =
+    combine(gateFlow, vaultReadyFlow, activeTarget, safetyNumberState) { gate, vaultReady, target, safety ->
+        val uid = if (gate is AccountGateState.Approved && vaultReady) gate.profile.uid else null
+        Triple(uid, target, safety)
+      }
+      .flatMapLatest { (uid, target, safety) ->
+        if (uid == null || target == null) {
+          flowOf(null)
+        } else {
+          combine(
+            chatRepo.observeConversation(uid, target.conversationId),
+            chatRepo.observeMessages(uid, target.conversationId),
+            chatRepo.observePeerTyping(uid, target.peerUid, target.conversationId),
+          ) { conv, msgs, isPeerTyping ->
+            if (msgs.any { it.senderUid != uid && !it.isRead }) {
+              viewModelScope.launch { chatRepo.markConversationRead(uid, target.conversationId) }
+            }
+            ActiveConversationUi(
+              conversationId = target.conversationId,
+              peerUid = target.peerUid,
+              peerName = target.peerName,
+              conversation = conv,
+              messages = msgs,
+              safetyNumberInfo = safety,
+              isPeerTyping = isPeerTyping,
+            )
+          }
+        }
+      }
+
+  private val contactsAndChatsFlow =
+    combine(
+      knownPeerOverviewsFlow,
+      localContactsFlow,
+      adminDirectoryFlow,
+      conversationsFlow,
+      activeConversationFlow,
+    ) { overviews, contacts, adminList, conversations, activeConv ->
+      ChatsBundleState(
+        overviews = overviews,
+        contacts = contacts,
+        adminList = adminList,
+        conversations = conversations,
+        activeConversation = activeConv,
+      )
+    }
+
+  private val feedbackAndDraftFlow =
+    combine(
+      feedback,
+      pendingAttachmentDraft,
+      contactLookupStateFlow,
+      updateInstallStateFlow,
+      showUpdateDialogFlow,
+    ) { fb, draft, lookup, updateState, showUpdateDialog ->
+      FeedbackAndAuxState(
+        feedback = fb,
+        pendingAttachment = draft?.preview,
+        contactLookupState = lookup,
+        updateInstallState = updateState,
+        showUpdateDialog = showUpdateDialog,
+      )
+    }
+
+  val uiState: StateFlow<AppUiState> =
+    combine(
+        prefsRepo.preferences,
+        gateFlow,
+        vaultReadyFlow,
+        feedbackAndDraftFlow,
+        contactsAndChatsFlow,
+      ) { prefs, gate, isVaultOpen, aux, bundle ->
+        AppUiState(
+          preferences = prefs,
+          gateState = gate,
+          isFirebaseConfigured = authRepo.isFirebaseConfigured,
+          isLocalVaultReady = isVaultOpen,
+          isBusy = aux.feedback.isBusy,
+          errorMessage = aux.feedback.errorMessage,
+          statusMessage = aux.feedback.statusMessage,
+          familyOverviews = bundle.overviews,
+          localContacts = bundle.contacts,
+          contactLookupState = aux.contactLookupState,
+          adminDirectory = bundle.adminList,
+          conversations = bundle.conversations,
+          activeConversation = bundle.activeConversation,
+          pendingAttachment = aux.pendingAttachment,
+          updateInstallState = aux.updateInstallState,
+          showUpdateDialog = aux.showUpdateDialog,
+        )
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
+
+  fun setThemeMode(mode: ThemeMode) {
+    viewModelScope.launch { prefsRepo.setThemeMode(mode) }
+  }
+
+  fun setLanguage(language: AppLanguage) {
+    viewModelScope.launch { prefsRepo.setLanguage(language) }
+  }
+
+  fun clearFeedback() {
+    feedback.value = feedback.value.copy(errorMessage = null, statusMessage = null)
+  }
+
+  fun signInWithEmail(email: String, password: String) {
+    runAction { authRepo.signInWithEmail(email, password) }
+  }
+
+  fun registerWithEmail(
+    firstName: String,
+    lastName: String,
+    username: String,
+    email: String,
+    password: String,
+    phoneNumber: String,
+  ) {
+    runAction { authRepo.registerWithEmail(firstName, lastName, username, email, password, phoneNumber) }
+  }
+
+  fun signInWithGoogle(activityContext: Context) {
+    runAction {
+      authRepo.signInWithGoogle(activityContext).also { res ->
+        if (res is AmKaResult.Success) {
+          viewModelScope.launch { authRepo.refreshCurrentUserPhotoUrlSilently() }
+        }
+      }
+    }
+  }
+
+  fun reclaimDevice() {
+    runAction { authRepo.reclaimDeviceForCurrentAccount() }
+  }
+
+  fun completePendingProfile(
+    firstName: String,
+    lastName: String,
+    username: String,
+    phoneNumber: String,
+  ) {
+    runAction { authRepo.completePendingProfile(firstName, lastName, username, phoneNumber) }
+  }
+
+  fun updateUsername(newUsername: String, successMsg: String) {
+    runAction(successMessage = successMsg) {
+      when (val res = authRepo.updateUsername(newUsername)) {
+        is AmKaResult.Success -> AmKaResult.Success(Unit)
+        is AmKaResult.Error -> AmKaResult.Error(res.message, res.cause)
+      }
+    }
+  }
+
+  fun lookupContactByUsername(rawUsername: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    contactLookupStateFlow.value = ContactLookupUiState.Searching
+    viewModelScope.launch {
+      contactLookupStateFlow.value =
+        when (
+          val outcome =
+            authRepo.lookupContactByUsername(
+              selfUid = approved.profile.uid,
+              selfUsername = approved.profile.username,
+              rawTargetUsername = rawUsername,
+            )
+        ) {
+          is ContactLookupOutcome.Found -> ContactLookupUiState.Found(outcome.profile)
+          ContactLookupOutcome.NotFound ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.NOT_FOUND)
+          ContactLookupOutcome.Unapproved ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.UNAPPROVED)
+          ContactLookupOutcome.SelfNotAllowed ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.SELF_NOT_ALLOWED)
+          ContactLookupOutcome.BlockedOrUnauthorized ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.BLOCKED_OR_UNAUTHORIZED)
+          ContactLookupOutcome.OwnUsernameRequired ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.OWN_USERNAME_REQUIRED)
+          ContactLookupOutcome.InvalidFormat ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.INVALID_FORMAT)
+          is ContactLookupOutcome.Error ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, outcome.message)
+        }
+    }
+  }
+
+  fun confirmAddContact(profile: UserProfileDoc) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val selfUid = approved.profile.uid
+    if (profile.uid.isBlank() || profile.uid == selfUid) return
+    val normalizedUsername = profile.username?.trim().orEmpty()
+    viewModelScope.launch {
+      prefsRepo.upsertLocalContact(
+        uid = selfUid,
+        contact =
+          LocalContact(
+            uid = profile.uid,
+            username = normalizedUsername,
+            firstName = profile.firstName,
+            lastName = profile.lastName,
+            photoUrl = profile.photoUrl,
+            addedAtMs = System.currentTimeMillis(),
+          ),
+      )
+      contactLookupStateFlow.value = ContactLookupUiState.Idle
+      val convId = chatRepo.openConversation(selfUid, profile.uid, profile.fullName)
+      chatRepo.markConversationRead(selfUid, convId)
+      activeTarget.value =
+        ActiveConversationTarget(
+          conversationId = convId,
+          peerUid = profile.uid,
+          peerName = profile.fullName,
+        )
+      safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, profile.uid)
+    }
+  }
+
+  fun clearContactLookup() {
+    contactLookupStateFlow.value = ContactLookupUiState.Idle
+  }
+
+  fun sendPasswordReset(email: String, successMsg: String) {
+    runAction(successMessage = successMsg) { authRepo.sendPasswordReset(email) }
+  }
+
+  fun signOut() {
+    viewModelScope.launch {
+      feedback.value = FeedbackState(isBusy = true)
+      clearTypingIndicator()
+      pendingAttachmentDraft.value = null
+      contactLookupStateFlow.value = ContactLookupUiState.Idle
+      chatRepo.stopSync()
+      activeTarget.value = null
+      safetyNumberState.value = null
+      authRepo.signOut()
+      feedback.value = FeedbackState(isBusy = false)
+    }
+  }
+
+  fun acknowledgeSecurityAlert(alertId: String) {
+    runAction { authRepo.acknowledgeSecurityAlert(alertId) }
+  }
+
+  fun updatePrivacy(hideOnlineStatus: Boolean, hideLastSeen: Boolean) {
+    runAction { authRepo.updatePrivacy(hideOnlineStatus, hideLastSeen) }
+  }
+
+  fun adminUpdateStatus(targetUid: String, newStatus: String) {
+    runAction { authRepo.adminUpdateMemberStatus(targetUid, newStatus) }
+  }
+
+  fun deleteMyAccount() {
+    val peers =
+      (uiState.value.localContacts.map { it.uid } +
+        uiState.value.conversations.map { it.peerUid } +
+        uiState.value.familyOverviews.map { it.profile.uid })
+        .distinct()
+    chatRepo.stopSync()
+    runAction { authRepo.deleteCurrentAccount(peers) }
+  }
+
+  fun openConversation(peerUid: String, peerName: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val selfUid = approved.profile.uid
+    val isAllowedPeer =
+      uiState.value.localContacts.any { it.uid == peerUid } ||
+        uiState.value.conversations.any { it.peerUid == peerUid }
+    if (!isAllowedPeer) return
+    viewModelScope.launch {
+      val convId = chatRepo.openConversation(selfUid, peerUid, peerName)
+      chatRepo.markConversationRead(selfUid, convId)
+      activeTarget.value =
+        ActiveConversationTarget(
+          conversationId = convId,
+          peerUid = peerUid,
+          peerName = peerName,
+        )
+      safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, peerUid)
+    }
+  }
+
+  fun closeConversation() {
+    clearTypingIndicator()
+    pendingAttachmentDraft.value = null
+    activeTarget.value = null
+    safetyNumberState.value = null
+  }
+
+  fun onComposerDraftChanged(draftText: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val target = activeTarget.value ?: return
+    if (draftText.isBlank()) {
+      clearTypingIndicator()
+      return
+    }
+    val now = System.currentTimeMillis()
+    if (activeTypingTarget != target || (now - lastTypingSentAtMs) >= TYPING_THROTTLE_MS) {
+      activeTypingTarget = target
+      lastTypingSentAtMs = now
+      viewModelScope.launch {
+        chatRepo.setTypingState(
+          selfUid = approved.profile.uid,
+          peerUid = target.peerUid,
+          conversationId = target.conversationId,
+          isTyping = true,
+        )
+      }
+    }
+    typingClearJob?.cancel()
+    typingClearJob =
+      viewModelScope.launch {
+        delay(TYPING_IDLE_CLEAR_MS)
+        clearTypingIndicator()
+      }
+  }
+
+  private fun clearTypingIndicator() {
+    typingClearJob?.cancel()
+    typingClearJob = null
+    val typingTarget = activeTypingTarget ?: return
+    activeTypingTarget = null
+    lastTypingSentAtMs = 0L
+    val selfUid =
+      (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid
+        ?: lastOnlineSessionProfile?.uid
+        ?: return
+    viewModelScope.launch {
+      chatRepo.setTypingState(
+        selfUid = selfUid,
+        peerUid = typingTarget.peerUid,
+        conversationId = typingTarget.conversationId,
+        isTyping = false,
+      )
+    }
+  }
+
+  fun selectAttachmentFromUri(
+    context: Context,
+    uri: Uri,
+    expectImage: Boolean,
+  ) {
+    val storage = attachmentStorage ?: LocalAttachmentStorage(context.applicationContext)
+    viewModelScope.launch {
+      when (val outcome = storage.readFromContentUri(uri, expectImage)) {
+        is AttachmentReadOutcome.Success -> {
+          val file = outcome.file
+          pendingAttachmentDraft.value =
+            PendingAttachmentDraft(
+              preview =
+                PendingAttachmentPreview(
+                  fileName = file.fileName,
+                  mimeType = file.mimeType,
+                  sizeBytes = file.sizeBytes,
+                  isImage = file.isImage,
+                  previewUri = file.uriString,
+                ),
+              bytes = file.bytes,
+            )
+        }
+        AttachmentReadOutcome.TooLarge -> {
+          feedback.value =
+            feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_too_large))
+        }
+        AttachmentReadOutcome.EmptyOrUnreadable -> {
+          feedback.value =
+            feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_read_error))
+        }
+      }
+    }
+  }
+
+  fun clearPendingAttachment() {
+    pendingAttachmentDraft.value = null
+  }
+
+  fun openDocumentAttachment(
+    context: Context,
+    localMediaPath: String,
+    mimeType: String?,
+  ) {
+    val storage = attachmentStorage ?: LocalAttachmentStorage(context.applicationContext)
+    if (!storage.openDocumentWithIntent(context, localMediaPath, mimeType)) {
+      feedback.value =
+        feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_no_viewer))
+    }
+  }
+
+  fun sendEncryptedMessage(bodyText: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val target = activeTarget.value ?: return
+    val pendingDraft = pendingAttachmentDraft.value
+    clearTypingIndicator()
+    if (pendingDraft != null) {
+      pendingAttachmentDraft.value = null
+      runAction {
+        val res =
+          chatRepo.sendEncryptedAttachment(
+            selfUid = approved.profile.uid,
+            selfDeviceId = approved.activeDeviceId,
+            peerUid = target.peerUid,
+            peerName = target.peerName,
+            fileName = pendingDraft.preview.fileName,
+            mimeType = pendingDraft.preview.mimeType,
+            rawBytes = pendingDraft.bytes,
+            captionText = bodyText,
+          )
+        safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+        res
+      }
+    } else {
+      runAction {
+        val res =
+          chatRepo.sendEncryptedMessage(
+            selfUid = approved.profile.uid,
+            selfDeviceId = approved.activeDeviceId,
+            peerUid = target.peerUid,
+            peerName = target.peerName,
+            bodyText = bodyText,
+          )
+        safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+        res
+      }
+    }
+  }
+
+  fun selectConversationExpiry(expiryMs: Long) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val target = activeTarget.value ?: return
+    viewModelScope.launch {
+      chatRepo.updateConversationExpiry(approved.profile.uid, target.conversationId, expiryMs)
+    }
+  }
+
+  fun refreshSafetyNumber() {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val target = activeTarget.value ?: return
+    viewModelScope.launch {
+      safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+    }
+  }
+
+  fun verifyOrAcceptPeerIdentity() {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val target = activeTarget.value ?: return
+    runAction {
+      val res =
+        chatRepo.verifyOrAcceptPeerIdentity(
+          selfUid = approved.profile.uid,
+          peerUid = target.peerUid,
+          conversationId = target.conversationId,
+        )
+      safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+      res
+    }
+  }
+
+  fun checkForUpdates(manual: Boolean) {
+    val repo = updateRepo ?: return
+    if (uiState.value.gateState !is AccountGateState.Approved) return
+    val current = updateInstallStateFlow.value
+    if (current is AppUpdateInstallState.Downloading || current is AppUpdateInstallState.Verifying) {
+      if (manual) {
+        showUpdateDialogFlow.value = true
+      }
+      return
+    }
+    if (manual) {
+      updateInstallStateFlow.value = AppUpdateInstallState.Checking
+    }
+    viewModelScope.launch {
+      when (val outcome = repo.checkForUpdates(manual = manual)) {
+        AppUpdateCheckOutcome.Throttled -> Unit
+        AppUpdateCheckOutcome.UpToDate -> {
+          if (manual) {
+            updateInstallStateFlow.value = AppUpdateInstallState.UpToDate
+            showUpdateDialogFlow.value = false
+          }
+        }
+        is AppUpdateCheckOutcome.UpdateAvailable -> {
+          updateInstallStateFlow.value = AppUpdateInstallState.Available(outcome.metadata)
+          if (manual || !outcome.isSnoozed) {
+            showUpdateDialogFlow.value = true
+          }
+        }
+        is AppUpdateCheckOutcome.Error -> {
+          if (manual) {
+            updateInstallStateFlow.value = AppUpdateInstallState.Error(detail = outcome.message)
+          }
+        }
+      }
+    }
+  }
+
+  fun openAvailableUpdateDialog() {
+    if (currentUpdateMetadata() != null) {
+      showUpdateDialogFlow.value = true
+    }
+  }
+
+  fun snoozeCurrentUpdate() {
+    val metadata = currentUpdateMetadata()
+    updateDownloadJob?.cancel()
+    updateDownloadJob = null
+    showUpdateDialogFlow.value = false
+    if (metadata != null) {
+      updateInstallStateFlow.value = AppUpdateInstallState.Available(metadata)
+      viewModelScope.launch {
+        updateRepo?.snoozeVersion(metadata.versionCode)
+      }
+    }
+  }
+
+  fun cancelAppUpdateDownload() {
+    val metadata = currentUpdateMetadata()
+    updateDownloadJob?.cancel()
+    updateDownloadJob = null
+    updateInstallStateFlow.value =
+      if (metadata != null) AppUpdateInstallState.Available(metadata) else AppUpdateInstallState.Idle
+  }
+
+  fun startAppUpdate(activityContext: Context) {
+    val repo = updateRepo ?: return
+    val metadata = currentUpdateMetadata() ?: return
+    updateDownloadJob?.cancel()
+    updateDownloadJob =
+      viewModelScope.launch {
+        updateInstallStateFlow.value =
+          AppUpdateInstallState.Downloading(
+            metadata = metadata,
+            progress = null,
+            downloadedBytes = 0L,
+            totalBytes = metadata.sizeBytes,
+          )
+        try {
+          val outcome =
+            repo.downloadVerifyAndInstall(
+              metadata = metadata,
+              activityContext = activityContext,
+              onProgress = { downloaded, total, progress ->
+                updateInstallStateFlow.value =
+                  AppUpdateInstallState.Downloading(
+                    metadata = metadata,
+                    progress = progress,
+                    downloadedBytes = downloaded,
+                    totalBytes = total,
+                  )
+              },
+              onVerifying = {
+                updateInstallStateFlow.value = AppUpdateInstallState.Verifying(metadata)
+              },
+            )
+          applyInstallOutcome(metadata, outcome)
+        } catch (e: CancellationException) {
+          throw e
+        }
+      }
+  }
+
+  fun openUnknownSourcesSettings(activityContext: Context) {
+    updateRepo?.openUnknownSourcesSettings(activityContext)
+  }
+
+  fun retryInstallAfterPermission(activityContext: Context) {
+    val repo = updateRepo ?: return
+    val metadata = currentUpdateMetadata() ?: return
+    viewModelScope.launch {
+      updateInstallStateFlow.value = AppUpdateInstallState.Verifying(metadata)
+      val outcome = repo.retryInstallExistingApk(metadata, activityContext)
+      applyInstallOutcome(metadata, outcome)
+    }
+  }
+
+  private fun applyInstallOutcome(
+    metadata: AppUpdateMetadata,
+    outcome: ApkPrepareAndInstallOutcome,
+  ) {
+    when (outcome) {
+      ApkPrepareAndInstallOutcome.InstallerLaunched -> {
+        showUpdateDialogFlow.value = false
+        updateInstallStateFlow.value = AppUpdateInstallState.Idle
+      }
+      ApkPrepareAndInstallOutcome.UnknownSourcesPermissionRequired -> {
+        showUpdateDialogFlow.value = true
+        updateInstallStateFlow.value = AppUpdateInstallState.PermissionRequired(metadata)
+      }
+      is ApkPrepareAndInstallOutcome.Failed -> {
+        showUpdateDialogFlow.value = true
+        updateInstallStateFlow.value =
+          AppUpdateInstallState.Error(
+            reason = outcome.reason,
+            detail = outcome.detail,
+            metadata = metadata,
+          )
+      }
+    }
+  }
+
+  private fun currentUpdateMetadata(): AppUpdateMetadata? =
+    when (val state = updateInstallStateFlow.value) {
+      is AppUpdateInstallState.Available -> state.metadata
+      is AppUpdateInstallState.Downloading -> state.metadata
+      is AppUpdateInstallState.Verifying -> state.metadata
+      is AppUpdateInstallState.PermissionRequired -> state.metadata
+      is AppUpdateInstallState.Error -> state.metadata
+      AppUpdateInstallState.Idle,
+      AppUpdateInstallState.Checking,
+      AppUpdateInstallState.UpToDate -> null
+    }
+
+  private fun runAction(
+    successMessage: String? = null,
+    block: suspend () -> AmKaResult<Unit>,
+  ) {
+    viewModelScope.launch {
+      feedback.value = FeedbackState(isBusy = true)
+      when (val res = block()) {
+        is AmKaResult.Success ->
+          feedback.value = FeedbackState(isBusy = false, statusMessage = successMessage)
+        is AmKaResult.Error ->
+          feedback.value = FeedbackState(isBusy = false, errorMessage = res.message)
+      }
+    }
+  }
+
+  companion object {
+    const val PRESENCE_HEARTBEAT_MS = 45_000L
+    const val TYPING_THROTTLE_MS = 2_500L
+    const val TYPING_IDLE_CLEAR_MS = 4_000L
+
+    fun factory(
+      prefsRepo: UserPreferencesRepository,
+      authRepo: AuthAndAccountRepository,
+      chatRepo: ChatRelayRepository,
+      isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
+      attachmentStorage: LocalAttachmentStorage? = null,
+      updateRepo: AppUpdateRepository? = null,
+    ): ViewModelProvider.Factory =
+      object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+          return AppViewModel(
+            prefsRepo,
+            authRepo,
+            chatRepo,
+            isAppForegroundFlow,
+            attachmentStorage,
+            updateRepo,
+          ) as T
+        }
+      }
+  }
+}
+
+private data class FeedbackAndAuxState(
+  val feedback: FeedbackState,
+  val pendingAttachment: PendingAttachmentPreview?,
+  val contactLookupState: ContactLookupUiState,
+  val updateInstallState: AppUpdateInstallState,
+  val showUpdateDialog: Boolean,
+)
+
+private data class ChatsBundleState(
+  val overviews: List<FamilyMemberOverview>,
+  val contacts: List<LocalContact>,
+  val adminList: List<UserProfileDoc>,
+  val conversations: List<ConversationEntity>,
+  val activeConversation: ActiveConversationUi?,
+)

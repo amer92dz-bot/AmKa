@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="TextAppearance.AmKa" parent="@android:style/TextAppearance.DeviceDefault">
+        <item name="android:fontFamily">@font/cairo</item>
+    </style>
+
+    <style name="Theme.AmKa" parent="android:Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:fontFamily">@font/cairo</item>
+        <item name="android:textAppearance">@style/TextAppearance.AmKa</item>
+    </style>
+</resources>

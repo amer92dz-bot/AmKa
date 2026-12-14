@@ -1,0 +1,6 @@
+{
+  "name": "AmKa",
+  "description": "Private end-to-end encrypted family messaging app for Android built on a zero-cost architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

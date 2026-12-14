@@ -1,0 +1,658 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isServerNow(ts) {
+      return ts is timestamp && ts == request.time;
+    }
+    function isRecentInteractiveAuth() {
+      return isSignedIn() &&
+             ('auth_time' in request.auth.token) &&
+             (request.time.toMillis() / 1000 - request.auth.token.auth_time) <= 300;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function isApprovedUid(uid) {
+      let p = /databases/$(database)/documents/users/$(uid);
+      return exists(p) && get(p).data.status == 'approved';
+    }
+    function isApprovedMember() { return isSignedIn() && isApprovedUid(request.auth.uid); }
+
+    function isBlockedBy(ownerUid, actorUid) {
+      return exists(/databases/$(database)/documents/users/$(ownerUid)/blocked/$(actorUid));
+    }
+    function isBlockedBetween(uidA, uidB) {
+      return isBlockedBy(uidA, uidB) || isBlockedBy(uidB, uidA);
+    }
+
+    function isAccountTombstoned(uid) {
+      let sec = /databases/$(database)/documents/securityState/$(uid);
+      return (existsAfter(sec) && getAfter(sec).data.accountDeleted == true) ||
+             (exists(sec) && get(sec).data.accountDeleted == true);
+    }
+
+    function allChunksValidOnPublish(recipientUid, messageId, count) {
+      return count is int && count >= 1 && count <= 24 &&
+             exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/0) &&
+             (count <= 2 || exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(int(count / 2))))) &&
+             exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(count - 1))) &&
+             !exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(count)));
+    }
+
+    function allPossibleChunksDeletedAfter(recipientUid, messageId) {
+      return resource == null || (
+               !existsAfter(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/0) &&
+               (existing().chunkCount <= 2 || !existsAfter(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(int(existing().chunkCount / 2))))) &&
+               (existing().chunkCount <= 1 || !existsAfter(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(existing().chunkCount - 1)))) &&
+               !existsAfter(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)/chunks/$(string(existing().chunkCount)))
+             );
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Owner Admin Anchor (Seeded manually in Firebase Console; read-only)
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isOwner(uid);
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Permanent Minimal Security State & Tombstone (Owner-only get; NEVER deletable)
+    // -------------------------------------------------------------------------
+    match /securityState/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+
+      allow create: if isOwner(uid) && isValidId(uid) && isRecentInteractiveAuth() &&
+                       incoming().keys().hasAll(['uid', 'bindingSeq', 'keyVersion', 'activeDeviceId', 'accountDeleted', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'bindingSeq', 'keyVersion', 'activeDeviceId', 'previousDeviceId', 'accountDeleted', 'updatedAt']) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().bindingSeq == 1 &&
+                       incoming().keyVersion == 1 &&
+                       incoming().activeDeviceId is string && incoming().activeDeviceId.size() >= 1 && incoming().activeDeviceId.size() <= 128 &&
+                       incoming().activeDeviceId != 'REVOKED' &&
+                       (!('previousDeviceId' in incoming()) || incoming().previousDeviceId == null) &&
+                       incoming().accountDeleted == false &&
+                       isServerNow(incoming().updatedAt) &&
+                       existsAfter(/databases/$(database)/documents/users/$(uid)) &&
+                       getAfter(/databases/$(database)/documents/users/$(uid)/private/deviceBinding).data.activeDeviceId == incoming().activeDeviceId &&
+                       getAfter(/databases/$(database)/documents/keyBundles/$(uid)).data.deviceId == incoming().activeDeviceId;
+
+      allow update: if isOwner(uid) && isValidId(uid) && isRecentInteractiveAuth() &&
+                       existing().accountDeleted == false &&
+                       incoming().uid == existing().uid &&
+                       incoming().keys().hasAll(['uid', 'bindingSeq', 'keyVersion', 'activeDeviceId', 'previousDeviceId', 'accountDeleted', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'bindingSeq', 'keyVersion', 'activeDeviceId', 'previousDeviceId', 'accountDeleted', 'updatedAt']) &&
+                       incoming().bindingSeq == existing().bindingSeq + 1 &&
+                       incoming().keyVersion == existing().keyVersion + 1 &&
+                       incoming().previousDeviceId == existing().activeDeviceId &&
+                       isServerNow(incoming().updatedAt) && (
+                         (incoming().accountDeleted == false &&
+                          incoming().activeDeviceId is string && incoming().activeDeviceId.size() >= 1 && incoming().activeDeviceId.size() <= 128 &&
+                          incoming().activeDeviceId != 'REVOKED' &&
+                          incoming().activeDeviceId != existing().activeDeviceId &&
+                          !exists(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )) &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )).data.type == 'new_device_login' &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )).data.bindingSeq == incoming().bindingSeq &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )).data.newDeviceId == incoming().activeDeviceId &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )).data.acknowledged == false &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/securityAlerts/$( 'alert_' + string(incoming().bindingSeq) )).data.createdAt == request.time &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/private/deviceBinding).data.activeDeviceId == incoming().activeDeviceId &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)/private/deviceBinding).data.bindingSeq == incoming().bindingSeq &&
+                          getAfter(/databases/$(database)/documents/keyBundles/$(uid)).data.deviceId == incoming().activeDeviceId &&
+                          getAfter(/databases/$(database)/documents/keyBundles/$(uid)).data.keyVersion == incoming().keyVersion) ||
+                         (!isAdmin() &&
+                          incoming().accountDeleted == true &&
+                          incoming().activeDeviceId == 'REVOKED' &&
+                          getAfter(/databases/$(database)/documents/users/$(uid)).data.status == 'deleted' &&
+                          !existsAfter(/databases/$(database)/documents/users/$(uid)/private/info) &&
+                          !existsAfter(/databases/$(database)/documents/users/$(uid)/private/deviceBinding) &&
+                          !existsAfter(/databases/$(database)/documents/keyBundles/$(uid)))
+                       );
+
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Users Directory (NEVER client-deletable; terminal 'deleted' tombstone)
+    // -------------------------------------------------------------------------
+    function isValidUsername(u) {
+      return u is string && u.size() >= 3 && u.size() <= 20 && u.matches('^[a-z0-9_]+$');
+    }
+
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 40 &&
+             data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 40 &&
+             (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
+             (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             data.status in ['pending', 'approved', 'rejected', 'suspended', 'deleted'] &&
+             data.hideOnlineStatus is bool &&
+             data.hideLastSeen is bool &&
+             data.registeredAt is timestamp && data.registeredAt <= request.time &&
+             data.lastActivityAt is timestamp && data.lastActivityAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             (!('deletedAt' in data) || data.deletedAt == null || (data.deletedAt is timestamp && data.deletedAt <= request.time));
+    }
+
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin() || isApprovedMember();
+      allow list: if isAdmin();
+
+      allow create: if isOwner(uid) && isValidId(uid) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll(['uid', 'firstName', 'lastName', 'username', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'firstName', 'lastName', 'username', 'photoUrl', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
+                       isValidUsername(incoming().username) &&
+                       getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == request.auth.uid &&
+                       isServerNow(incoming().registeredAt) &&
+                       isServerNow(incoming().lastActivityAt) &&
+                       isServerNow(incoming().updatedAt) &&
+                       isValidUser(incoming()) &&
+                       !exists(/databases/$(database)/documents/securityState/$(uid)) &&
+                       getAfter(/databases/$(database)/documents/securityState/$(uid)).data.bindingSeq == 1 &&
+                       getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false;
+
+      allow update: if isSignedIn() && isValidId(uid) && isValidUser(incoming()) &&
+                       existing().status != 'deleted' &&
+                       incoming().uid == existing().uid &&
+                       incoming().registeredAt == existing().registeredAt &&
+                       isServerNow(incoming().updatedAt) && (
+                         (isOwner(uid) &&
+                          incoming().status == existing().status &&
+                          !('deletedAt' in incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'username', 'photoUrl', 'hideOnlineStatus', 'hideLastSeen', 'lastActivityAt', 'updatedAt']) &&
+                          (!('username' in incoming().diff(existing()).affectedKeys()) || (
+                            isValidUsername(incoming().username) &&
+                            getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == request.auth.uid &&
+                            (!('username' in existing()) || existing().username == null ||
+                             !existsAfter(/databases/$(database)/documents/usernames/$(existing().username)))
+                          ))) ||
+                         (isOwner(uid) && !isAdmin() && isRecentInteractiveAuth() &&
+                          incoming().status == 'deleted' &&
+                          incoming().firstName == '[Deleted]' &&
+                          incoming().lastName == '[Deleted]' &&
+                          (!('username' in incoming()) || incoming().username == null) &&
+                          (!('photoUrl' in incoming()) || incoming().photoUrl == null) &&
+                          incoming().hideOnlineStatus == true &&
+                          incoming().hideLastSeen == true &&
+                          isServerNow(incoming().deletedAt) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'username', 'photoUrl', 'status', 'hideOnlineStatus', 'hideLastSeen', 'deletedAt', 'updatedAt']) &&
+                          (!('username' in existing()) || existing().username == null ||
+                           !existsAfter(/databases/$(database)/documents/usernames/$(existing().username))) &&
+                          getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == true) ||
+                         (isAdmin() && uid != request.auth.uid &&
+                          incoming().status in ['approved', 'rejected', 'suspended'] &&
+                          !('deletedAt' in incoming()) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+                       );
+
+      allow delete: if false;
+
+      match /private/info {
+        allow get: if isOwner(uid) || isAdmin();
+        allow list: if false;
+        allow create, update: if isOwner(uid) &&
+                                 get(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false &&
+                                 incoming().keys().hasAll(['email', 'phoneNumber', 'phoneVerified', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['email', 'phoneNumber', 'phoneVerified', 'updatedAt']) &&
+                                 incoming().email is string && incoming().email.size() <= 160 &&
+                                 incoming().phoneNumber is string && incoming().phoneNumber.size() <= 32 &&
+                                 incoming().phoneVerified == false &&
+                                 isServerNow(incoming().updatedAt);
+        allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+      }
+
+      match /blocked/{targetUid} {
+        allow get, list, delete: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(targetUid) && targetUid != uid &&
+                         incoming().keys().hasAll(['targetUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['targetUid', 'createdAt']) &&
+                         incoming().targetUid == targetUid &&
+                         isServerNow(incoming().createdAt);
+        allow update: if false;
+      }
+
+      match /private/deviceBinding {
+        allow get: if isOwner(uid);
+        allow list: if false;
+        allow create: if isOwner(uid) && isRecentInteractiveAuth() &&
+                         incoming().keys().hasAll(['activeDeviceId', 'deviceLabel', 'bindingSeq', 'boundAt']) &&
+                         incoming().keys().hasOnly(['activeDeviceId', 'deviceLabel', 'bindingSeq', 'previousDeviceId', 'boundAt']) &&
+                         incoming().activeDeviceId is string && incoming().activeDeviceId.size() >= 1 && incoming().activeDeviceId.size() <= 128 &&
+                         incoming().deviceLabel is string && incoming().deviceLabel.size() >= 1 && incoming().deviceLabel.size() <= 128 &&
+                         incoming().bindingSeq == 1 &&
+                         isServerNow(incoming().boundAt) &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.bindingSeq == 1 &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == incoming().activeDeviceId &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false;
+
+        allow update: if isOwner(uid) && isRecentInteractiveAuth() &&
+                         incoming().keys().hasAll(['activeDeviceId', 'deviceLabel', 'bindingSeq', 'previousDeviceId', 'boundAt']) &&
+                         incoming().keys().hasOnly(['activeDeviceId', 'deviceLabel', 'bindingSeq', 'previousDeviceId', 'boundAt']) &&
+                         incoming().activeDeviceId is string && incoming().activeDeviceId.size() >= 1 && incoming().activeDeviceId.size() <= 128 &&
+                         incoming().activeDeviceId != existing().activeDeviceId &&
+                         incoming().deviceLabel is string && incoming().deviceLabel.size() >= 1 && incoming().deviceLabel.size() <= 128 &&
+                         incoming().bindingSeq == existing().bindingSeq + 1 &&
+                         incoming().previousDeviceId == existing().activeDeviceId &&
+                         isServerNow(incoming().boundAt) &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.bindingSeq == incoming().bindingSeq &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == incoming().activeDeviceId &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false;
+
+        allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+      }
+
+      match /securityAlerts/{alertId} {
+        allow get, list: if isOwner(uid);
+        allow create: if isOwner(uid) && isValidId(alertId) &&
+                         incoming().keys().hasAll(['type', 'bindingSeq', 'newDeviceId', 'newDeviceLabel', 'acknowledged', 'createdAt']) &&
+                         incoming().keys().hasOnly(['type', 'bindingSeq', 'newDeviceId', 'newDeviceLabel', 'acknowledged', 'createdAt']) &&
+                         incoming().type == 'new_device_login' &&
+                         incoming().bindingSeq is int && incoming().bindingSeq >= 2 &&
+                         alertId == 'alert_' + string(incoming().bindingSeq) &&
+                         incoming().newDeviceId is string && incoming().newDeviceId.size() >= 1 && incoming().newDeviceId.size() <= 128 &&
+                         incoming().newDeviceLabel is string && incoming().newDeviceLabel.size() >= 1 && incoming().newDeviceLabel.size() <= 128 &&
+                         incoming().acknowledged == false &&
+                         isServerNow(incoming().createdAt) &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.bindingSeq == incoming().bindingSeq &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == incoming().newDeviceId &&
+                         getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false &&
+                         getAfter(/databases/$(database)/documents/users/$(uid)/private/deviceBinding).data.deviceLabel == incoming().newDeviceLabel;
+
+        allow update: if isOwner(uid) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['acknowledged']) &&
+                         existing().acknowledged == false &&
+                         incoming().acknowledged == true;
+
+        allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3b. Username Uniqueness & Lookup Index
+    // -------------------------------------------------------------------------
+    match /usernames/{username} {
+      allow get: if isApprovedMember() &&
+                    (resource == null || !isBlockedBetween(request.auth.uid, resource.data.uid));
+      allow list: if false;
+
+      allow create: if isSignedIn() && isValidUsername(username) &&
+                       incoming().keys().hasAll(['uid']) &&
+                       incoming().keys().hasOnly(['uid']) &&
+                       incoming().uid == request.auth.uid;
+
+      allow update: if isSignedIn() && isValidUsername(username) &&
+                       existing().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid']) &&
+                       incoming().keys().hasOnly(['uid']) &&
+                       incoming().uid == request.auth.uid;
+
+      allow delete: if isSignedIn() && resource != null && existing().uid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Key Bundles, Leases & Atomic One-Time Pre-Keys (Least-Privilege)
+    // -------------------------------------------------------------------------
+    match /keyBundles/{uid} {
+      allow get: if isOwner(uid) ||
+                    (isApprovedMember() && isApprovedUid(uid) && !isBlockedBetween(request.auth.uid, uid));
+      allow list: if false;
+
+      allow create: if isOwner(uid) && isValidId(uid) &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().keys().hasAll(['uid', 'deviceId', 'registrationId', 'identityKeyPubB64', 'signedPreKeyId', 'signedPreKeyPubB64', 'signedPreKeySigB64', 'kyberPreKeyId', 'kyberPreKeyPubB64', 'kyberPreKeySigB64', 'keyVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'deviceId', 'registrationId', 'identityKeyPubB64', 'signedPreKeyId', 'signedPreKeyPubB64', 'signedPreKeySigB64', 'kyberPreKeyId', 'kyberPreKeyPubB64', 'kyberPreKeySigB64', 'keyVersion', 'updatedAt']) &&
+                       incoming().keyVersion == 1 &&
+                       incoming().deviceId is string && incoming().deviceId.size() >= 1 && incoming().deviceId.size() <= 128 &&
+                       incoming().registrationId is int &&
+                       incoming().identityKeyPubB64 is string && incoming().identityKeyPubB64.size() >= 1 && incoming().identityKeyPubB64.size() <= 256 &&
+                       incoming().signedPreKeyId is int &&
+                       incoming().signedPreKeyPubB64 is string && incoming().signedPreKeyPubB64.size() >= 1 && incoming().signedPreKeyPubB64.size() <= 256 &&
+                       incoming().signedPreKeySigB64 is string && incoming().signedPreKeySigB64.size() >= 1 && incoming().signedPreKeySigB64.size() <= 256 &&
+                       incoming().kyberPreKeyId is int &&
+                       incoming().kyberPreKeyPubB64 is string && incoming().kyberPreKeyPubB64.size() >= 1 && incoming().kyberPreKeyPubB64.size() <= 4096 &&
+                       incoming().kyberPreKeySigB64 is string && incoming().kyberPreKeySigB64.size() >= 1 && incoming().kyberPreKeySigB64.size() <= 256 &&
+                       isServerNow(incoming().updatedAt) &&
+                       getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false &&
+                       getAfter(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == incoming().deviceId &&
+                       getAfter(/databases/$(database)/documents/securityState/$(uid)).data.keyVersion == 1;
+
+      allow update: if isOwner(uid) && isValidId(uid) &&
+                       incoming().uid == existing().uid &&
+                       incoming().keys().hasAll(['uid', 'deviceId', 'registrationId', 'identityKeyPubB64', 'signedPreKeyId', 'signedPreKeyPubB64', 'signedPreKeySigB64', 'kyberPreKeyId', 'kyberPreKeyPubB64', 'kyberPreKeySigB64', 'keyVersion', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'deviceId', 'registrationId', 'identityKeyPubB64', 'signedPreKeyId', 'signedPreKeyPubB64', 'signedPreKeySigB64', 'kyberPreKeyId', 'kyberPreKeyPubB64', 'kyberPreKeySigB64', 'keyVersion', 'updatedAt']) &&
+                       incoming().deviceId is string && incoming().deviceId.size() >= 1 && incoming().deviceId.size() <= 128 &&
+                       incoming().registrationId is int &&
+                       incoming().identityKeyPubB64 is string && incoming().identityKeyPubB64.size() >= 1 && incoming().identityKeyPubB64.size() <= 256 &&
+                       incoming().signedPreKeyId is int &&
+                       incoming().signedPreKeyPubB64 is string && incoming().signedPreKeyPubB64.size() >= 1 && incoming().signedPreKeyPubB64.size() <= 256 &&
+                       incoming().signedPreKeySigB64 is string && incoming().signedPreKeySigB64.size() >= 1 && incoming().signedPreKeySigB64.size() <= 256 &&
+                       incoming().kyberPreKeyId is int &&
+                       incoming().kyberPreKeyPubB64 is string && incoming().kyberPreKeyPubB64.size() >= 1 && incoming().kyberPreKeyPubB64.size() <= 4096 &&
+                       incoming().kyberPreKeySigB64 is string && incoming().kyberPreKeySigB64.size() >= 1 && incoming().kyberPreKeySigB64.size() <= 256 &&
+                       isServerNow(incoming().updatedAt) && (
+                         (incoming().deviceId == existing().deviceId &&
+                          incoming().identityKeyPubB64 == existing().identityKeyPubB64 &&
+                          incoming().keyVersion == existing().keyVersion &&
+                          get(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false &&
+                          get(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == existing().deviceId) ||
+                         (isRecentInteractiveAuth() &&
+                          incoming().deviceId != existing().deviceId &&
+                          incoming().keyVersion == existing().keyVersion + 1 &&
+                          getAfter(/databases/$(database)/documents/securityState/$(uid)).data.accountDeleted == false &&
+                          getAfter(/databases/$(database)/documents/securityState/$(uid)).data.activeDeviceId == incoming().deviceId &&
+                          getAfter(/databases/$(database)/documents/securityState/$(uid)).data.keyVersion == incoming().keyVersion)
+                       );
+
+      allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+
+      match /preKeyLeases/{senderUid} {
+        allow get: if isOwner(uid) || (isApprovedMember() && request.auth.uid == senderUid);
+        allow list: if isOwner(uid);
+        allow create: if isApprovedMember() && isValidId(senderUid) && request.auth.uid == senderUid &&
+                         isApprovedUid(uid) && !isBlockedBetween(senderUid, uid) &&
+                         incoming().keys().hasAll(['senderUid', 'activePreKeyId', 'claimSeq', 'lastClaimedAt']) &&
+                         incoming().keys().hasOnly(['senderUid', 'activePreKeyId', 'claimSeq', 'lastClaimedAt']) &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().activePreKeyId is int &&
+                         incoming().claimSeq == 1 &&
+                         isServerNow(incoming().lastClaimedAt) &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/oneTimePreKeys/$(string(incoming().activePreKeyId))).data.claimedByUid == request.auth.uid &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/oneTimePreKeys/$(string(incoming().activePreKeyId))).data.claimLeaseSeq == 1;
+
+        allow update: if isApprovedMember() && isValidId(senderUid) && request.auth.uid == senderUid &&
+                         isApprovedUid(uid) && !isBlockedBetween(senderUid, uid) &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().keys().hasAll(['senderUid', 'activePreKeyId', 'claimSeq', 'lastClaimedAt']) &&
+                         incoming().keys().hasOnly(['senderUid', 'activePreKeyId', 'claimSeq', 'lastClaimedAt']) &&
+                         incoming().activePreKeyId is int &&
+                         incoming().claimSeq == existing().claimSeq + 1 &&
+                         isServerNow(incoming().lastClaimedAt) &&
+                         request.time >= existing().lastClaimedAt + duration.value(60, 's') &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/oneTimePreKeys/$(string(incoming().activePreKeyId))).data.claimedByUid == request.auth.uid &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/oneTimePreKeys/$(string(incoming().activePreKeyId))).data.claimLeaseSeq == incoming().claimSeq;
+
+        allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+      }
+
+      match /oneTimePreKeys/{keyId} {
+        allow get: if isOwner(uid) ||
+                      (isApprovedMember() && isApprovedUid(uid) && !isBlockedBetween(request.auth.uid, uid) &&
+                       resource != null &&
+                       resource.data.status == 'available' &&
+                       resource.data.keyVersion == get(/databases/$(database)/documents/keyBundles/$(uid)).data.keyVersion);
+        allow list: if isOwner(uid) ||
+                       (isApprovedMember() && isApprovedUid(uid) && !isBlockedBetween(request.auth.uid, uid) &&
+                        resource.data.status == 'available' &&
+                        resource.data.keyVersion == get(/databases/$(database)/documents/keyBundles/$(uid)).data.keyVersion &&
+                        request.query.limit != null && request.query.limit <= 2);
+
+        allow create: if isOwner(uid) && isValidId(keyId) &&
+                         incoming().keys().hasAll(['keyId', 'keyVersion', 'publicKeyB64', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['keyId', 'keyVersion', 'publicKeyB64', 'status', 'createdAt']) &&
+                         incoming().keyId is int && string(incoming().keyId) == keyId &&
+                         incoming().keyVersion is int &&
+                         incoming().keyVersion == get(/databases/$(database)/documents/keyBundles/$(uid)).data.keyVersion &&
+                         incoming().publicKeyB64 is string && incoming().publicKeyB64.size() >= 1 && incoming().publicKeyB64.size() <= 256 &&
+                         incoming().status == 'available' &&
+                         isServerNow(incoming().createdAt);
+
+        allow update: if isApprovedMember() && isApprovedUid(uid) && isValidId(keyId) &&
+                         !isBlockedBetween(request.auth.uid, uid) &&
+                         existing().status == 'available' &&
+                         existing().keyVersion == get(/databases/$(database)/documents/keyBundles/$(uid)).data.keyVersion &&
+                         incoming().status == 'claimed' &&
+                         incoming().claimedByUid == request.auth.uid &&
+                         incoming().claimLeaseSeq is int &&
+                         isServerNow(incoming().claimedAt) &&
+                         incoming().keyId == existing().keyId &&
+                         incoming().keyVersion == existing().keyVersion &&
+                         incoming().publicKeyB64 == existing().publicKeyB64 &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimLeaseSeq', 'claimedAt']) &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/preKeyLeases/$(request.auth.uid)).data.activePreKeyId == existing().keyId &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/preKeyLeases/$(request.auth.uid)).data.claimSeq == incoming().claimLeaseSeq &&
+                         getAfter(/databases/$(database)/documents/keyBundles/$(uid)/preKeyLeases/$(request.auth.uid)).data.lastClaimedAt == request.time;
+
+        allow delete: if isOwner(uid) && !isAdmin() && isAccountTombstoned(uid);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Temporary Relay & Exhaustive Lifecycle-Bound Attachment Chunks
+    // -------------------------------------------------------------------------
+    match /relay/{recipientUid}/inbox/{messageId} {
+      allow get, list: if isOwner(recipientUid) && (
+                           resource == null ||
+                           resource.data.status == 'ready' ||
+                           request.time.toMillis() >= resource.data.expiresAtEpochMs ||
+                           isAccountTombstoned(recipientUid)
+                         ) ||
+                          (isSignedIn() && (isApprovedMember() || isAccountTombstoned(request.auth.uid)) &&
+                           resource != null &&
+                           resource.data.senderUid == request.auth.uid);
+
+      allow create: if isApprovedMember() && isValidId(messageId) &&
+                       incoming().senderUid == request.auth.uid &&
+                       incoming().recipientUid == recipientUid &&
+                       isApprovedUid(recipientUid) &&
+                       !isBlockedBetween(request.auth.uid, recipientUid) &&
+                       incoming().keys().hasAll(['messageId', 'senderUid', 'recipientUid', 'conversationId', 'senderDeviceId', 'signalMsgType', 'ciphertext', 'chunkCount', 'status', 'sentAt', 'expiresAtEpochMs']) &&
+                       incoming().keys().hasOnly(['messageId', 'senderUid', 'recipientUid', 'conversationId', 'senderDeviceId', 'signalMsgType', 'ciphertext', 'chunkCount', 'status', 'sentAt', 'expiresAtEpochMs']) &&
+                       incoming().messageId == messageId &&
+                       incoming().conversationId is string && incoming().conversationId.size() <= 260 &&
+                       incoming().senderDeviceId is string && incoming().senderDeviceId.size() <= 128 &&
+                       incoming().signalMsgType in [2, 3] &&
+                       incoming().ciphertext is bytes && incoming().ciphertext.size() >= 16 && incoming().ciphertext.size() <= 750000 &&
+                       incoming().chunkCount is int && incoming().chunkCount >= 0 && incoming().chunkCount <= 24 &&
+                       ((incoming().chunkCount == 0 && incoming().status == 'ready') ||
+                        (incoming().chunkCount > 0 && incoming().status == 'uploading')) &&
+                       isServerNow(incoming().sentAt) &&
+                       incoming().expiresAtEpochMs is int &&
+                       incoming().expiresAtEpochMs >= request.time.toMillis() + 60000 &&
+                       incoming().expiresAtEpochMs <= request.time.toMillis() + 2592000000;
+
+      allow update: if isApprovedMember() && isValidId(messageId) &&
+                       !isBlockedBetween(request.auth.uid, recipientUid) &&
+                       existing().senderUid == request.auth.uid &&
+                       existing().status == 'uploading' &&
+                       existing().chunkCount > 0 &&
+                       incoming().status == 'ready' &&
+                       isServerNow(incoming().sentAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'sentAt']) &&
+                       allChunksValidOnPublish(recipientUid, messageId, existing().chunkCount);
+
+      allow delete: if allPossibleChunksDeletedAfter(recipientUid, messageId) && (
+                         isOwner(recipientUid) ||
+                         (resource != null &&
+                          isSignedIn() && (isApprovedMember() || isAccountTombstoned(request.auth.uid)) &&
+                          resource.data.senderUid == request.auth.uid &&
+                          (existing().status == 'uploading' || request.time.toMillis() >= resource.data.expiresAtEpochMs))
+                       );
+
+      match /chunks/{chunkIdx} {
+        allow get, list: if (isOwner(recipientUid) &&
+                             (isAccountTombstoned(recipientUid) ||
+                              (resource != null && request.time.toMillis() >= resource.data.expiresAtEpochMs) ||
+                              get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.status == 'ready')) ||
+                            (resource != null &&
+                             isSignedIn() && (isApprovedMember() || isAccountTombstoned(request.auth.uid)) &&
+                             resource.data.senderUid == request.auth.uid);
+
+        allow create: if isApprovedMember() && chunkIdx.matches('^([0-9]|1[0-9]|2[0-3])$') && isValidId(messageId) &&
+                         !isBlockedBetween(request.auth.uid, recipientUid) &&
+                         exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)) &&
+                         get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.senderUid == request.auth.uid &&
+                         get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.status == 'uploading' &&
+                         incoming().senderUid == request.auth.uid &&
+                         incoming().recipientUid == recipientUid &&
+                         incoming().keys().hasAll(['chunkIndex', 'senderUid', 'recipientUid', 'data', 'expiresAtEpochMs']) &&
+                         incoming().keys().hasOnly(['chunkIndex', 'senderUid', 'recipientUid', 'data', 'expiresAtEpochMs']) &&
+                         incoming().chunkIndex is int &&
+                         string(incoming().chunkIndex) == chunkIdx &&
+                         incoming().chunkIndex >= 0 &&
+                         incoming().chunkIndex < get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.chunkCount &&
+                         incoming().data is bytes && incoming().data.size() >= 1 && incoming().data.size() <= 600000 &&
+                         incoming().expiresAtEpochMs == get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.expiresAtEpochMs;
+
+        allow update: if false;
+
+        allow delete: if isOwner(recipientUid) ||
+                         (resource != null &&
+                          isSignedIn() && (isApprovedMember() || isAccountTombstoned(request.auth.uid)) &&
+                          resource.data.senderUid == request.auth.uid &&
+                          (!exists(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)) ||
+                           get(/databases/$(database)/documents/relay/$(recipientUid)/inbox/$(messageId)).data.status == 'uploading' ||
+                           request.time.toMillis() >= resource.data.expiresAtEpochMs));
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Delivery Acknowledgements
+    // -------------------------------------------------------------------------
+    match /deliveryAcks/{senderUid}/acks/{ackId} {
+      allow get, list, delete: if isOwner(senderUid);
+      allow create: if isApprovedMember() && isValidId(ackId) &&
+                       incoming().fromUid == request.auth.uid &&
+                       incoming().toUid == senderUid &&
+                       isApprovedUid(senderUid) &&
+                       !isBlockedBetween(request.auth.uid, senderUid) &&
+                       incoming().keys().hasAll(['messageId', 'fromUid', 'toUid', 'ackType', 'createdAt']) &&
+                       incoming().keys().hasOnly(['messageId', 'fromUid', 'toUid', 'ackType', 'createdAt']) &&
+                       incoming().messageId is string && incoming().messageId.size() <= 128 &&
+                       incoming().ackType in ['delivered', 'read', 'expired_sync'] &&
+                       ackId == incoming().messageId + '_' + request.auth.uid + '_' + incoming().ackType &&
+                       isServerNow(incoming().createdAt);
+      allow update: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Split Presence Collections & Typing (Least-Privilege Reads)
+    // -------------------------------------------------------------------------
+    match /presenceOnline/{uid} {
+      allow get: if isOwner(uid) ||
+                    (isApprovedMember() &&
+                     isApprovedUid(uid) &&
+                     !isBlockedBetween(request.auth.uid, uid) &&
+                     get(/databases/$(database)/documents/users/$(uid)).data.hideOnlineStatus == false);
+      allow list: if false;
+      allow create, update: if isOwner(uid) &&
+                               incoming().keys().hasAll(['isOnline', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['isOnline', 'updatedAt']) &&
+                               incoming().isOnline is bool &&
+                               (!incoming().isOnline || !get(/databases/$(database)/documents/users/$(uid)).data.hideOnlineStatus) &&
+                               isServerNow(incoming().updatedAt);
+      allow delete: if isOwner(uid);
+    }
+
+    match /presenceLastSeen/{uid} {
+      allow get: if isOwner(uid) ||
+                    (isApprovedMember() &&
+                     isApprovedUid(uid) &&
+                     !isBlockedBetween(request.auth.uid, uid) &&
+                     get(/databases/$(database)/documents/users/$(uid)).data.hideLastSeen == false);
+      allow list: if false;
+      allow create, update: if isOwner(uid) &&
+                               incoming().keys().hasAll(['lastSeenAt', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['lastSeenAt', 'updatedAt']) &&
+                               incoming().lastSeenAt is timestamp &&
+                               incoming().lastSeenAt <= request.time &&
+                               !get(/databases/$(database)/documents/users/$(uid)).data.hideLastSeen &&
+                               isServerNow(incoming().updatedAt);
+      allow delete: if isOwner(uid);
+    }
+
+    match /typing/{conversationId}/states/{uid} {
+      allow get: if isApprovedMember() && resource != null &&
+                    (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid) &&
+                    !isBlockedBetween(resource.data.senderUid, resource.data.recipientUid);
+      allow list: if false;
+      allow create, update: if isApprovedMember() && isOwner(uid) && isValidId(conversationId) &&
+                               incoming().keys().hasAll(['senderUid', 'recipientUid', 'isTyping', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['senderUid', 'recipientUid', 'isTyping', 'updatedAt']) &&
+                               incoming().senderUid == request.auth.uid &&
+                               isApprovedUid(incoming().recipientUid) &&
+                               !isBlockedBetween(request.auth.uid, incoming().recipientUid) &&
+                               incoming().isTyping is bool &&
+                               isServerNow(incoming().updatedAt);
+      allow delete: if isOwner(uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Ephemeral Live Location
+    // -------------------------------------------------------------------------
+    match /liveLocations/{sessionId} {
+      allow get, list: if isApprovedMember() && resource != null &&
+                          (resource.data.senderUid == request.auth.uid || resource.data.recipientUid == request.auth.uid) &&
+                          !isBlockedBetween(resource.data.senderUid, resource.data.recipientUid);
+      allow create: if isApprovedMember() && isValidId(sessionId) &&
+                       incoming().senderUid == request.auth.uid &&
+                       isApprovedUid(incoming().recipientUid) &&
+                       sessionId == incoming().senderUid + '_' + incoming().recipientUid &&
+                       !isBlockedBetween(request.auth.uid, incoming().recipientUid) &&
+                       incoming().keys().hasAll(['senderUid', 'recipientUid', 'signalMsgType', 'ciphertext', 'expiresAtEpochMs', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['senderUid', 'recipientUid', 'signalMsgType', 'ciphertext', 'expiresAtEpochMs', 'updatedAt']) &&
+                       incoming().signalMsgType in [2, 3] &&
+                       incoming().ciphertext is bytes && incoming().ciphertext.size() >= 16 && incoming().ciphertext.size() <= 8192 &&
+                       incoming().expiresAtEpochMs is int &&
+                       incoming().expiresAtEpochMs > request.time.toMillis() &&
+                       incoming().expiresAtEpochMs <= request.time.toMillis() + 28800000 &&
+                       isServerNow(incoming().updatedAt);
+      allow update: if isApprovedMember() && isValidId(sessionId) &&
+                       existing().senderUid == request.auth.uid &&
+                       incoming().senderUid == existing().senderUid &&
+                       incoming().recipientUid == existing().recipientUid &&
+                       !isBlockedBetween(request.auth.uid, existing().recipientUid) &&
+                       incoming().keys().hasAll(['senderUid', 'recipientUid', 'signalMsgType', 'ciphertext', 'expiresAtEpochMs', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['senderUid', 'recipientUid', 'signalMsgType', 'ciphertext', 'expiresAtEpochMs', 'updatedAt']) &&
+                       incoming().signalMsgType in [2, 3] &&
+                       incoming().ciphertext is bytes && incoming().ciphertext.size() >= 16 && incoming().ciphertext.size() <= 8192 &&
+                       request.time.toMillis() < existing().expiresAtEpochMs &&
+                       incoming().expiresAtEpochMs is int &&
+                       incoming().expiresAtEpochMs > request.time.toMillis() &&
+                       incoming().expiresAtEpochMs <= request.time.toMillis() + 28800000 &&
+                       incoming().expiresAtEpochMs <= existing().expiresAtEpochMs &&
+                       isServerNow(incoming().updatedAt);
+      allow delete: if isSignedIn() && resource != null && existing().senderUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. App Self-Update Metadata (Spark-only HTTPS APK distribution)
+    // -------------------------------------------------------------------------
+    match /appConfig/{docId} {
+      allow get: if isApprovedMember() && docId == 'latest';
+      allow list: if false;
+      allow create, update: if isAdmin() && docId == 'latest' &&
+                               incoming().keys().hasAll(['versionCode', 'versionName', 'downloadUrl', 'sha256', 'sizeBytes', 'publishedAt']) &&
+                               incoming().keys().hasOnly(['versionCode', 'versionName', 'downloadUrl', 'sha256', 'sizeBytes', 'changelog', 'publishedAt']) &&
+                               incoming().versionCode is int && incoming().versionCode > 0 &&
+                               incoming().versionName is string && incoming().versionName.size() >= 1 && incoming().versionName.size() <= 64 &&
+                               incoming().downloadUrl is string && incoming().downloadUrl.size() >= 9 && incoming().downloadUrl.size() <= 500 &&
+                               incoming().downloadUrl.matches('^https://.*') &&
+                               incoming().sha256 is string && incoming().sha256.matches('^[0-9a-f]{64}$') &&
+                               incoming().sizeBytes is int && incoming().sizeBytes > 0 &&
+                               (!('changelog' in incoming()) || incoming().changelog == null || (incoming().changelog is string && incoming().changelog.size() <= 2000)) &&
+                               isServerNow(incoming().publishedAt);
+      allow delete: if false;
+    }
+  }
+}

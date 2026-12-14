@@ -1,0 +1,132 @@
+package com.amka.ubayusuf.data.local
+
+import android.content.Context
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import com.amka.ubayusuf.core.preferences.vaultScopeForUid
+import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+
+@Database(
+  entities = [
+    MemberEntity::class,
+    ConversationEntity::class,
+    MessageEntity::class,
+    SignalIdentityEntity::class,
+    SignalPreKeyEntity::class,
+    SignalKyberBaseKeyEntity::class,
+    SignalSessionEntity::class,
+    SignalPeerIdentityEntity::class,
+    SignalSenderKeyEntity::class,
+    SecurityEventEntity::class,
+    PendingDeletionEntity::class,
+  ],
+  version = 3,
+  exportSchema = false,
+)
+abstract class AmKaDatabase : RoomDatabase() {
+  abstract fun memberDao(): MemberDao
+  abstract fun conversationDao(): ConversationDao
+  abstract fun messageDao(): MessageDao
+  abstract fun signalKeyDao(): SignalKeyDao
+  abstract fun signalSessionDao(): SignalSessionDao
+  abstract fun signalPeerIdentityDao(): SignalPeerIdentityDao
+  abstract fun signalSenderKeyDao(): SignalSenderKeyDao
+  abstract fun securityEventDao(): SecurityEventDao
+  abstract fun pendingDeletionDao(): PendingDeletionDao
+}
+
+/**
+ * Provides strictly per-user isolated Room + SQLCipher encrypted vaults.
+ *
+ * Each authenticated `uid` maps to an isolated DB file (`amka_vault_<scope>.db`), an isolated
+ * Android Keystore AES-256-GCM master key, and an isolated 256-bit wrapped SQLCipher passphrase.
+ * The in-memory `activePassphrase` is retained ONLY while its DB handle is open (since SQLCipher's
+ * `SupportOpenHelperFactory` references the byte array lazily) and is zeroed on `closeSession()`
+ * and `closeAndWipe(uid)`.
+ */
+class AmKaDatabaseProvider(
+  private val context: Context,
+  private val keyManager: KeystoreVaultKeyManager,
+  private val testHelperFactory: SupportSQLiteOpenHelper.Factory? = null,
+) {
+  private val lock = Any()
+  @Volatile private var activeUid: String? = null
+  @Volatile private var instance: AmKaDatabase? = null
+  @Volatile private var activePassphrase: ByteArray? = null
+
+  suspend fun getDatabaseForUser(uid: String): AmKaDatabase {
+    require(uid.isNotBlank()) { "Authenticated UID is required to open encrypted vault." }
+    synchronized(lock) {
+      if (activeUid == uid && instance?.isOpen == true) {
+        return instance!!
+      }
+      // Close any previous user's open vault before opening the new user's vault.
+      closeSessionLocked()
+    }
+
+    val passphrase = keyManager.getOrCreateDatabasePassphrase(uid)
+    val dbName = dbNameForUid(uid)
+    return try {
+      val factory =
+        testHelperFactory
+          ?: run {
+            System.loadLibrary("sqlcipher")
+            SupportOpenHelperFactory(passphrase)
+          }
+      synchronized(lock) {
+        if (activeUid == uid && instance?.isOpen == true) {
+          passphrase.fill(0)
+          return@synchronized instance!!
+        }
+        closeSessionLocked()
+        val built =
+          Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
+            .openHelperFactory(factory)
+            .fallbackToDestructiveMigration(dropAllTables = true)
+            .build()
+        // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
+        built.openHelper.writableDatabase
+        activeUid = uid
+        instance = built
+        activePassphrase = passphrase
+        built
+      }
+    } catch (t: Throwable) {
+      passphrase.fill(0)
+      throw t
+    }
+  }
+
+  fun closeSession() {
+    synchronized(lock) { closeSessionLocked() }
+  }
+
+  suspend fun closeAndWipe(uid: String) {
+    synchronized(lock) {
+      if (activeUid == uid) {
+        closeSessionLocked()
+      }
+    }
+    val appCtx = context.applicationContext
+    val dbName = dbNameForUid(uid)
+    appCtx.deleteDatabase(dbName)
+    appCtx.getDatabasePath("$dbName-wal")?.delete()
+    appCtx.getDatabasePath("$dbName-shm")?.delete()
+    keyManager.wipeVaultKey(uid)
+  }
+
+  private fun closeSessionLocked() {
+    runCatching { instance?.close() }
+    instance = null
+    activeUid = null
+    activePassphrase?.fill(0)
+    activePassphrase = null
+  }
+
+  companion object {
+    fun dbNameForUid(uid: String): String = "amka_vault_${vaultScopeForUid(uid)}.db"
+  }
+}

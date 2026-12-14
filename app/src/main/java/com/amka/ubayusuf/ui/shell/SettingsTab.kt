@@ -1,0 +1,600 @@
+package com.amka.ubayusuf.ui.shell
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.amka.ubayusuf.BuildConfig
+import com.amka.ubayusuf.R
+import com.amka.ubayusuf.core.preferences.AppLanguage
+import com.amka.ubayusuf.core.preferences.ThemeMode
+import com.amka.ubayusuf.data.auth.UsernamePolicy
+import com.amka.ubayusuf.data.remote.UserProfileDoc
+import com.amka.ubayusuf.data.update.AppUpdateInstallState
+import com.amka.ubayusuf.ui.components.AmKaAvatar
+import com.amka.ubayusuf.ui.theme.AmKaAlertDialog
+import com.amka.ubayusuf.ui.update.appUpdateErrorMessage
+
+@Composable
+fun SettingsTab(
+  profile: UserProfileDoc,
+  isAdmin: Boolean,
+  activeDeviceId: String,
+  keyVersion: Long,
+  themeMode: ThemeMode,
+  language: AppLanguage,
+  isBusy: Boolean,
+  onSelectTheme: (ThemeMode) -> Unit,
+  onSelectLanguage: (AppLanguage) -> Unit,
+  onUpdatePrivacy: (hideOnline: Boolean, hideLastSeen: Boolean) -> Unit,
+  onSignOut: () -> Unit,
+  onDeleteAccount: () -> Unit,
+  modifier: Modifier = Modifier,
+  onUpdateUsername: (newUsername: String, successMessage: String) -> Unit = { _, _ -> },
+  updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
+  onCheckForUpdates: () -> Unit = {},
+  onOpenAvailableUpdate: () -> Unit = {},
+) {
+  val context = LocalContext.current
+  var showDeleteDialog by remember { mutableStateOf(false) }
+  var showUsernameDialog by remember { mutableStateOf(false) }
+  var draftUsername by remember(profile.username) { mutableStateOf(profile.username.orEmpty()) }
+  var usernameError by remember { mutableStateOf<String?>(null) }
+
+  Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    Column(
+      modifier =
+        Modifier.widthIn(max = 600.dp)
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState())
+          .padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      Text(
+        text = stringResource(R.string.settings_title),
+        style = MaterialTheme.typography.headlineSmall,
+      )
+
+      // Appearance & Language
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.settings_appearance),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Text(
+            text = stringResource(R.string.settings_theme),
+            style = MaterialTheme.typography.labelLarge,
+          )
+          SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            val modes = listOf(ThemeMode.SYSTEM, ThemeMode.LIGHT, ThemeMode.DARK)
+            val labels =
+              listOf(
+                R.string.settings_theme_system,
+                R.string.settings_theme_light,
+                R.string.settings_theme_dark,
+              )
+            modes.forEachIndexed { index, mode ->
+              SegmentedButton(
+                selected = themeMode == mode,
+                onClick = { onSelectTheme(mode) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = modes.size),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_theme_${mode.name.lowercase()}"),
+              ) {
+                Text(stringResource(labels[index]), maxLines = 1)
+              }
+            }
+          }
+
+          Text(
+            text = stringResource(R.string.settings_language),
+            style = MaterialTheme.typography.labelLarge,
+          )
+          SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            val langs = listOf(AppLanguage.SYSTEM, AppLanguage.ENGLISH, AppLanguage.ARABIC)
+            val langLabels =
+              listOf(
+                R.string.settings_lang_system,
+                R.string.settings_lang_english,
+                R.string.settings_lang_arabic,
+              )
+            langs.forEachIndexed { index, lang ->
+              SegmentedButton(
+                selected = language == lang,
+                onClick = { onSelectLanguage(lang) },
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = langs.size),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("settings_lang_${lang.name.lowercase()}"),
+              ) {
+                Text(stringResource(langLabels[index]), maxLines = 1)
+              }
+            }
+          }
+        }
+      }
+
+      // Username Identity Card
+      val hasUsername = !profile.username.isNullOrBlank()
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_username_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.AlternateEmail,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_username_section),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Text(
+            text =
+              if (hasUsername) "@${profile.username}"
+              else stringResource(R.string.settings_username_unset),
+            style = if (hasUsername) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+            color =
+              if (hasUsername) MaterialTheme.colorScheme.onSurface
+              else MaterialTheme.colorScheme.error,
+          )
+          OutlinedButton(
+            enabled = !isBusy,
+            onClick = {
+              draftUsername = profile.username.orEmpty()
+              usernameError = null
+              showUsernameDialog = true
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_username_change_button"),
+          ) {
+            Text(
+              if (hasUsername) stringResource(R.string.settings_username_change)
+              else stringResource(R.string.settings_username_set)
+            )
+          }
+        }
+      }
+
+      // Privacy Controls
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.settings_privacy),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_hide_online),
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = stringResource(R.string.settings_hide_online_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = profile.hideOnlineStatus,
+              enabled = !isBusy,
+              onCheckedChange = { checked -> onUpdatePrivacy(checked, profile.hideLastSeen) },
+              modifier = Modifier.testTag("settings_hide_online_switch"),
+            )
+          }
+
+          HorizontalDivider()
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_hide_last_seen),
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = stringResource(R.string.settings_hide_last_seen_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = profile.hideLastSeen,
+              enabled = !isBusy,
+              onCheckedChange = { checked -> onUpdatePrivacy(profile.hideOnlineStatus, checked) },
+              modifier = Modifier.testTag("settings_hide_last_seen_switch"),
+            )
+          }
+        }
+      }
+
+      // Security & Local Vault Info
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Lock,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_security_vault),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Text(
+            text = "${stringResource(R.string.settings_device_id)}: ${activeDeviceId.ifBlank { "-" }}",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          Text(
+            text = "${stringResource(R.string.settings_key_version)}: v$keyVersion",
+            style = MaterialTheme.typography.bodySmall,
+          )
+          Text(
+            text = stringResource(R.string.settings_vault_cipher),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+      }
+
+      // App Version & Self-Update
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_app_update_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.SystemUpdate,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_updates_section),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = stringResource(R.string.settings_app_version_label),
+              style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+              text =
+                stringResource(
+                  R.string.settings_app_version_value,
+                  BuildConfig.VERSION_NAME,
+                  BuildConfig.VERSION_CODE,
+                ),
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag("settings_app_version_text"),
+            )
+          }
+
+          when (updateInstallState) {
+            AppUpdateInstallState.Checking -> {
+              Text(
+                text = stringResource(R.string.update_status_checking),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("settings_update_status_text"),
+              )
+            }
+            AppUpdateInstallState.UpToDate -> {
+              Text(
+                text = stringResource(R.string.update_status_up_to_date),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("settings_update_status_text"),
+              )
+            }
+            is AppUpdateInstallState.Available -> {
+              Text(
+                text = stringResource(R.string.update_status_available, updateInstallState.metadata.versionName),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("settings_update_status_text"),
+              )
+            }
+            is AppUpdateInstallState.Error -> {
+              Text(
+                text = appUpdateErrorMessage(updateInstallState.reason, updateInstallState.detail),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("settings_update_status_text"),
+              )
+            }
+            else -> Unit
+          }
+
+          val isChecking = updateInstallState is AppUpdateInstallState.Checking
+          OutlinedButton(
+            enabled = !isBusy && !isChecking,
+            onClick = { onCheckForUpdates() },
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("settings_check_updates_button"),
+          ) {
+            Text(stringResource(R.string.settings_check_updates))
+          }
+        }
+      }
+
+      // Account Actions
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.settings_account_actions),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            AmKaAvatar(
+              uid = profile.uid,
+              displayName = profile.fullName,
+              firstName = profile.firstName,
+              photoUrl = profile.photoUrl,
+              size = 56.dp,
+              modifier = Modifier.testTag("settings_user_avatar"),
+            )
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = profile.fullName.ifBlank { profile.uid },
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+              Text(
+                text =
+                  if (isAdmin) stringResource(R.string.nav_admin)
+                  else profile.status.uppercase(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          HorizontalDivider()
+          OutlinedButton(
+            enabled = !isBusy,
+            onClick = onSignOut,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_sign_out_button"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.gate_sign_out))
+          }
+
+          if (!isAdmin) {
+            Button(
+              enabled = !isBusy,
+              onClick = { showDeleteDialog = true },
+              colors =
+                ButtonDefaults.buttonColors(
+                  containerColor = MaterialTheme.colorScheme.error,
+                  contentColor = MaterialTheme.colorScheme.onError,
+                ),
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_delete_account_button"),
+            ) {
+              Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.size(8.dp))
+              Text(stringResource(R.string.settings_delete_account))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (showDeleteDialog) {
+    AmKaAlertDialog(
+      onDismissRequest = { showDeleteDialog = false },
+      title = {
+        Text(stringResource(R.string.settings_delete_confirm_title))
+      },
+      text = {
+        Text(stringResource(R.string.settings_delete_confirm_body))
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showDeleteDialog = false
+            onDeleteAccount()
+          },
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError,
+            ),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("settings_confirm_delete_button"),
+        ) {
+          Text(stringResource(R.string.settings_confirm_delete))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showDeleteDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.common_cancel))
+        }
+      },
+    )
+  }
+
+  if (showUsernameDialog) {
+    val updatedSuccessMsg = stringResource(R.string.settings_username_updated)
+    AmKaAlertDialog(
+      onDismissRequest = { showUsernameDialog = false },
+      title = {
+        Text(stringResource(R.string.settings_username_dialog_title))
+      },
+      text = {
+        Column(
+          modifier = Modifier.width(268.dp).testTag("settings_username_dialog"),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = draftUsername,
+            onValueChange = {
+              draftUsername = it
+              usernameError = null
+            },
+            label = { Text(stringResource(R.string.auth_username)) },
+            supportingText = { Text(stringResource(R.string.auth_username_hint)) },
+            leadingIcon = { Icon(Icons.Outlined.AlternateEmail, contentDescription = null) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("settings_username_input"),
+          )
+          usernameError?.let { err ->
+            Text(
+              text = err,
+              color = MaterialTheme.colorScheme.error,
+              style = MaterialTheme.typography.bodySmall,
+            )
+          }
+        }
+      },
+      confirmButton = {
+        Button(
+          enabled = !isBusy,
+          onClick = {
+            val normalized = UsernamePolicy.normalize(draftUsername)
+            if (!UsernamePolicy.isValid(normalized)) {
+              usernameError = context.getString(R.string.auth_err_invalid_username)
+            } else {
+              showUsernameDialog = false
+              onUpdateUsername(normalized, updatedSuccessMsg)
+            }
+          },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("settings_username_save_button"),
+        ) {
+          Text(stringResource(R.string.settings_username_save))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showUsernameDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+          Text(stringResource(R.string.common_cancel))
+        }
+      },
+    )
+  }
+}

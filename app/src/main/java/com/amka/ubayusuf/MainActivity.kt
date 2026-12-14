@@ -1,0 +1,349 @@
+package com.amka.ubayusuf
+
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.data.auth.AccountGateState
+import com.amka.ubayusuf.ui.AppUiState
+import com.amka.ubayusuf.ui.AppViewModel
+import com.amka.ubayusuf.ui.auth.AuthScreen
+import com.amka.ubayusuf.ui.auth.ProfileCompletionCard
+import com.amka.ubayusuf.ui.chat.ConversationScreen
+import com.amka.ubayusuf.ui.gate.GateScreenKind
+import com.amka.ubayusuf.ui.gate.GateStatusScreen
+import com.amka.ubayusuf.ui.shell.MainShellScreen
+import com.amka.ubayusuf.ui.theme.AmKaTheme
+
+class MainActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    val container = (application as AmKaApplication).container
+    setContent {
+      val appViewModel: AppViewModel =
+        viewModel(
+          factory =
+            AppViewModel.factory(
+              prefsRepo = container.preferencesRepository,
+              authRepo = container.authAndAccountRepository,
+              chatRepo = container.chatRelayRepository,
+              isAppForegroundFlow = container.isAppForeground,
+              attachmentStorage = container.localAttachmentStorage,
+              updateRepo = container.appUpdateRepository,
+            )
+        )
+      val uiState by appViewModel.uiState.collectAsStateWithLifecycle()
+
+      LocalizedLayoutProvider(appLanguage = uiState.preferences.language) { localeState ->
+        AmKaTheme(
+          themeMode = uiState.preferences.themeMode,
+          isArabic = localeState.isArabic,
+        ) {
+          CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
+            AmKaRootContent(
+              uiState = uiState,
+              onSelectTheme = appViewModel::setThemeMode,
+              onSelectLanguage = appViewModel::setLanguage,
+              onSignInEmail = appViewModel::signInWithEmail,
+              onRegisterEmail = appViewModel::registerWithEmail,
+              onSignInGoogle = { appViewModel.signInWithGoogle(this@MainActivity) },
+              onCompleteProfile = appViewModel::completePendingProfile,
+              onReclaimDevice = appViewModel::reclaimDevice,
+              onForgotPassword = { email ->
+                appViewModel.sendPasswordReset(
+                  email = email,
+                  successMsg = getString(R.string.auth_reset_sent),
+                )
+              },
+              onSignOut = appViewModel::signOut,
+              onAcknowledgeAlert = appViewModel::acknowledgeSecurityAlert,
+              onUpdatePrivacy = appViewModel::updatePrivacy,
+              onUpdateUsername = appViewModel::updateUsername,
+              onLookupContactByUsername = appViewModel::lookupContactByUsername,
+              onConfirmAddContact = appViewModel::confirmAddContact,
+              onClearContactLookup = appViewModel::clearContactLookup,
+              onAdminUpdateStatus = appViewModel::adminUpdateStatus,
+              onDeleteAccount = appViewModel::deleteMyAccount,
+              onOpenConversation = appViewModel::openConversation,
+              onCloseConversation = appViewModel::closeConversation,
+              onSendMessage = appViewModel::sendEncryptedMessage,
+              onDraftChanged = appViewModel::onComposerDraftChanged,
+              onPickAttachmentUri = { uri, isImage ->
+                appViewModel.selectAttachmentFromUri(this@MainActivity, uri, isImage)
+              },
+              onClearPendingAttachment = appViewModel::clearPendingAttachment,
+              onOpenDocument = { path, mime ->
+                appViewModel.openDocumentAttachment(this@MainActivity, path, mime)
+              },
+              onSelectExpiryMs = appViewModel::selectConversationExpiry,
+              onRefreshSafetyNumber = appViewModel::refreshSafetyNumber,
+              onVerifyOrAcceptIdentity = appViewModel::verifyOrAcceptPeerIdentity,
+              onClearFeedback = appViewModel::clearFeedback,
+              onCheckForUpdates = { appViewModel.checkForUpdates(manual = true) },
+              onStartAppUpdate = { appViewModel.startAppUpdate(this@MainActivity) },
+              onSnoozeUpdate = appViewModel::snoozeCurrentUpdate,
+              onCancelUpdateDownload = appViewModel::cancelAppUpdateDownload,
+              onOpenUnknownSourcesSettings = {
+                appViewModel.openUnknownSourcesSettings(this@MainActivity)
+              },
+              onRetryInstallAfterPermission = {
+                appViewModel.retryInstallAfterPermission(this@MainActivity)
+              },
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+fun AmKaRootContent(
+  uiState: AppUiState,
+  onSelectTheme: (com.amka.ubayusuf.core.preferences.ThemeMode) -> Unit,
+  onSelectLanguage: (com.amka.ubayusuf.core.preferences.AppLanguage) -> Unit,
+  onSignInEmail: (String, String) -> Unit,
+  onRegisterEmail: (String, String, String, String, String, String) -> Unit,
+  onSignInGoogle: () -> Unit,
+  onCompleteProfile: (String, String, String, String) -> Unit,
+  onReclaimDevice: () -> Unit,
+  onForgotPassword: (String) -> Unit,
+  onSignOut: () -> Unit,
+  onAcknowledgeAlert: (String) -> Unit,
+  onUpdatePrivacy: (Boolean, Boolean) -> Unit,
+  onAdminUpdateStatus: (String, String) -> Unit,
+  onDeleteAccount: () -> Unit,
+  onUpdateUsername: (String, String) -> Unit = { _, _ -> },
+  onLookupContactByUsername: (String) -> Unit = {},
+  onConfirmAddContact: (com.amka.ubayusuf.data.remote.UserProfileDoc) -> Unit = {},
+  onClearContactLookup: () -> Unit = {},
+  onOpenConversation: (String, String) -> Unit = { _, _ -> },
+  onCloseConversation: () -> Unit = {},
+  onSendMessage: (String) -> Unit = {},
+  onDraftChanged: (String) -> Unit = {},
+  onPickAttachmentUri: (Uri, Boolean) -> Unit = { _, _ -> },
+  onClearPendingAttachment: () -> Unit = {},
+  onOpenDocument: (String, String?) -> Unit = { _, _ -> },
+  onSelectExpiryMs: (Long) -> Unit = {},
+  onRefreshSafetyNumber: () -> Unit = {},
+  onVerifyOrAcceptIdentity: () -> Unit = {},
+  onClearFeedback: () -> Unit,
+  onCheckForUpdates: () -> Unit = {},
+  onStartAppUpdate: () -> Unit = {},
+  onSnoozeUpdate: () -> Unit = {},
+  onCancelUpdateDownload: () -> Unit = {},
+  onOpenUnknownSourcesSettings: () -> Unit = {},
+  onRetryInstallAfterPermission: () -> Unit = {},
+) {
+  when (val gate = uiState.gateState) {
+    is AccountGateState.Approved -> {
+      key(gate.profile.uid) {
+        val activeConv = uiState.activeConversation
+        if (activeConv != null) {
+          val peerOverview =
+            uiState.familyOverviews.firstOrNull { it.profile.uid == activeConv.peerUid }
+          val peerProfile = peerOverview?.profile
+          ConversationScreen(
+            selfUid = gate.profile.uid,
+            peerName = activeConv.peerName,
+            conversation = activeConv.conversation,
+            messages = activeConv.messages,
+            safetyNumberInfo = activeConv.safetyNumberInfo,
+            isBusy = uiState.isBusy,
+            errorMessage = uiState.errorMessage,
+            onBack = onCloseConversation,
+            onSendMessage = onSendMessage,
+            onDraftChanged = onDraftChanged,
+            pendingAttachment = uiState.pendingAttachment,
+            onPickAttachmentUri = onPickAttachmentUri,
+            onClearPendingAttachment = onClearPendingAttachment,
+            onOpenDocument = onOpenDocument,
+            onSelectExpiryMs = onSelectExpiryMs,
+            onOpenSafetyDialog = onRefreshSafetyNumber,
+            onAcceptOrVerifyIdentity = onVerifyOrAcceptIdentity,
+            onClearFeedback = onClearFeedback,
+            peerUid = activeConv.peerUid,
+            peerFirstName = peerProfile?.firstName,
+            peerPhotoUrl = peerProfile?.photoUrl,
+            peerIsOnline = peerOverview?.isOnline == true && peerOverview.profile.hideOnlineStatus == false,
+            peerLastSeenAtMs =
+              if (peerOverview?.profile?.hideLastSeen == false) peerOverview.lastSeenAtMs else null,
+            isPeerTyping = activeConv.isPeerTyping,
+          )
+        } else {
+          MainShellScreen(
+            profile = gate.profile,
+            isAdmin = gate.isAdmin,
+            activeDeviceId = gate.activeDeviceId,
+            keyVersion = gate.securityState?.keyVersion ?: 1L,
+            unackedAlerts = gate.unackedAlerts,
+            isLocalVaultReady = uiState.isLocalVaultReady,
+            familyOverviews = uiState.familyOverviews,
+            adminDirectory = uiState.adminDirectory,
+            themeMode = uiState.preferences.themeMode,
+            language = uiState.preferences.language,
+            isBusy = uiState.isBusy,
+            errorMessage = uiState.errorMessage,
+            statusMessage = uiState.statusMessage,
+            onAcknowledgeAlert = onAcknowledgeAlert,
+            onSelectTheme = onSelectTheme,
+            onSelectLanguage = onSelectLanguage,
+            onUpdatePrivacy = onUpdatePrivacy,
+            onAdminUpdateStatus = onAdminUpdateStatus,
+            onSignOut = onSignOut,
+            onDeleteAccount = onDeleteAccount,
+            onClearFeedback = onClearFeedback,
+            conversations = uiState.conversations,
+            localContacts = uiState.localContacts,
+            contactLookupState = uiState.contactLookupState,
+            onLookupContactByUsername = onLookupContactByUsername,
+            onConfirmAddContact = onConfirmAddContact,
+            onClearContactLookup = onClearContactLookup,
+            onUpdateUsername = onUpdateUsername,
+            onOpenConversation = onOpenConversation,
+            updateInstallState = uiState.updateInstallState,
+            showUpdateDialog = uiState.showUpdateDialog,
+            onCheckForUpdates = onCheckForUpdates,
+            onStartAppUpdate = onStartAppUpdate,
+            onSnoozeUpdate = onSnoozeUpdate,
+            onCancelUpdateDownload = onCancelUpdateDownload,
+            onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
+            onRetryInstallAfterPermission = onRetryInstallAfterPermission,
+          )
+        }
+      }
+    }
+
+    else -> {
+      Scaffold(contentWindowInsets = WindowInsets.safeDrawing) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+          when (gate) {
+            AccountGateState.Loading -> {
+              Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+              }
+            }
+
+            AccountGateState.Unauthenticated -> {
+              AuthScreen(
+                isFirebaseConfigured = uiState.isFirebaseConfigured,
+                isBusy = uiState.isBusy,
+                errorMessage = uiState.errorMessage,
+                statusMessage = uiState.statusMessage,
+                currentTheme = uiState.preferences.themeMode,
+                currentLanguage = uiState.preferences.language,
+                onSelectTheme = onSelectTheme,
+                onSelectLanguage = onSelectLanguage,
+                onSignInEmail = onSignInEmail,
+                onRegisterEmail = onRegisterEmail,
+                onSignInGoogle = onSignInGoogle,
+                onForgotPassword = onForgotPassword,
+                onClearFeedback = onClearFeedback,
+              )
+            }
+
+            is AccountGateState.NeedsProfileCompletion -> {
+              ProfileCompletionCard(
+                suggestedFirstName = gate.suggestedFirstName,
+                suggestedLastName = gate.suggestedLastName,
+                email = gate.email,
+                isBusy = uiState.isBusy,
+                errorMessage = uiState.errorMessage,
+                onSubmit = onCompleteProfile,
+                onSignOut = onSignOut,
+              )
+            }
+
+            is AccountGateState.DeviceSuperseded -> {
+              GateStatusScreen(
+                kind = GateScreenKind.SUPERSEDED,
+                memberName = gate.profile.fullName,
+                bindingSeq = gate.bindingSeq,
+                onPrimaryAction = onReclaimDevice,
+                errorMessage = uiState.errorMessage,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.PendingApproval -> {
+              GateStatusScreen(
+                kind = GateScreenKind.PENDING,
+                memberName = gate.profile.fullName,
+                unackedAlerts = gate.unackedAlerts,
+                onAcknowledgeAlert = onAcknowledgeAlert,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.Rejected -> {
+              GateStatusScreen(
+                kind = GateScreenKind.REJECTED,
+                memberName = gate.profile.fullName,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.Suspended -> {
+              GateStatusScreen(
+                kind = GateScreenKind.SUSPENDED,
+                memberName = gate.profile.fullName,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.DeletedTombstoned -> {
+              GateStatusScreen(
+                kind = GateScreenKind.DELETED,
+                memberName = null,
+                onSignOut = onSignOut,
+              )
+            }
+
+            is AccountGateState.Error -> {
+              GateStatusScreen(
+                kind = GateScreenKind.ERROR,
+                memberName = null,
+                errorMessage = gate.message,
+                onSignOut = onSignOut,
+              )
+            }
+
+            is AccountGateState.Approved -> Unit
+          }
+        }
+      }
+    }
+  }
+}
