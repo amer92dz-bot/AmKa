@@ -2,16 +2,14 @@ name: Build & Release AmKa APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build:
     name: Build Debug APK & Publish Release
     runs-on: ubuntu-latest
 
@@ -46,7 +44,7 @@ jobs:
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > debug.keystore
             echo "Decoded DEBUG_KEYSTORE_BASE64 into debug.keystore."
           else
-            echo "::error::Missing DEBUG_KEYSTORE_BASE64 secret. Because debug.keystore is listed in .gitignore, add DEBUG_KEYSTORE_BASE64 in GitHub Settings > Secrets and variables > Actions so CI signs with the same certificate as AI Studio."
+            echo "::error::Missing DEBUG_KEYSTORE_BASE64 secret. Add DEBUG_KEYSTORE_BASE64 in Settings > Secrets and variables > Actions."
             exit 1
           fi
 
@@ -56,7 +54,7 @@ jobs:
             -PamkaVersionCode="${AMKA_VERSION_CODE}" \
             -PamkaVersionName="${AMKA_VERSION_NAME}"
 
-      - name: Package APK & compute SHA-256 metadata
+      - name: Locate APK and compute release metadata
         run: |
           SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$SRC_APK" ]; then
@@ -74,14 +72,16 @@ jobs:
           echo "APK_SIZE_BYTES=${SIZE_BYTES}" >> "$GITHUB_ENV"
           echo "APK_DOWNLOAD_URL=${DOWNLOAD_URL}" >> "$GITHUB_ENV"
 
+      - name: Write build metadata to job summary
+        run: |
           {
             echo "### AmKa Debug APK Release"
             echo "- **versionCode:** \`${AMKA_VERSION_CODE}\`"
             echo "- **versionName:** \`${AMKA_VERSION_NAME}\`"
             echo "- **Asset:** \`${ASSET_NAME}\`"
-            echo "- **sizeBytes:** \`${SIZE_BYTES}\`"
-            echo "- **sha256:** \`${SHA256}\`"
-            echo "- **downloadUrl:** ${DOWNLOAD_URL}"
+            echo "- **sizeBytes:** \`${APK_SIZE_BYTES}\`"
+            echo "- **sha256:** \`${APK_SHA256}\`"
+            echo "- **downloadUrl:** ${APK_DOWNLOAD_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create GitHub Release
@@ -101,18 +101,29 @@ jobs:
             - **sha256:** `${{ env.APK_SHA256 }}`
             - **downloadUrl:** ${{ env.APK_DOWNLOAD_URL }}
 
+      - name: Check optional Firestore secret
+        id: check_firestore
+        env:
+          FIREBASE_SA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$FIREBASE_SA" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Authenticate to Google Cloud for Firestore update
         id: gcp_auth
-        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        if: steps.check_firestore.outputs.enabled == 'true'
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           create_credentials_file: false
-          token_format: access_token
-          access_token_scopes: https://www.googleapis.com/auth/datastore
+          token_format: 'access_token'
+          access_token_scopes: 'https://www.googleapis.com/auth/datastore'
 
       - name: Update Firestore /appConfig/latest
-        if: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON != '' }}
+        if: steps.check_firestore.outputs.enabled == 'true'
         env:
           GCP_ACCESS_TOKEN: ${{ steps.gcp_auth.outputs.access_token }}
         run: |
@@ -120,35 +131,27 @@ jobs:
             echo "::error::Failed to obtain Google Cloud access token for Firestore update."
             exit 1
           fi
-          python3 - <<'PY'
-          import datetime
-          import json
-          import os
-          import subprocess
-
-          commit_msg = subprocess.check_output(
-              ["git", "log", "-1", "--pretty=%B"],
-              text=True,
-          ).strip()[:2000]
-
-          now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-          payload = {
-              "fields": {
-                  "versionCode": {"integerValue": str(int(os.environ["AMKA_VERSION_CODE"]))},
-                  "versionName": {"stringValue": os.environ["AMKA_VERSION_NAME"]},
-                  "downloadUrl": {"stringValue": os.environ["APK_DOWNLOAD_URL"]},
-                  "sha256": {"stringValue": os.environ["APK_SHA256"]},
-                  "sizeBytes": {"integerValue": str(int(os.environ["APK_SIZE_BYTES"]))},
-                  "changelog": {"stringValue": commit_msg},
-                  "publishedAt": {"timestampValue": now_utc},
+          CHANGELOG="$(git log -1 --pretty=%B | python3 -c 'import sys; print(sys.stdin.read().strip()[:2000], end="")')"
+          PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          jq -n \
+            --arg versionCode "$AMKA_VERSION_CODE" \
+            --arg versionName "$AMKA_VERSION_NAME" \
+            --arg downloadUrl "$APK_DOWNLOAD_URL" \
+            --arg sha256 "$APK_SHA256" \
+            --arg sizeBytes "$APK_SIZE_BYTES" \
+            --arg changelog "$CHANGELOG" \
+            --arg publishedAt "$PUBLISHED_AT" \
+            '{
+              fields: {
+                versionCode: { integerValue: $versionCode },
+                versionName: { stringValue: $versionName },
+                downloadUrl: { stringValue: $downloadUrl },
+                sha256: { stringValue: $sha256 },
+                sizeBytes: { integerValue: $sizeBytes },
+                changelog: { stringValue: $changelog },
+                publishedAt: { timestampValue: $publishedAt }
               }
-          }
-
-          with open("firestore_payload.json", "w", encoding="utf-8") as f:
-              json.dump(payload, f)
-          PY
-
+            }' > firestore_payload.json
           curl -fsS -X PATCH \
             -H "Authorization: Bearer ${GCP_ACCESS_TOKEN}" \
             -H "Content-Type: application/json" \
