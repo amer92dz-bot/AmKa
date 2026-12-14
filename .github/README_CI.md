@@ -6,7 +6,7 @@ The workflow in `.github/workflows/release-apk.yml` automatically builds an inst
 Specifically, each run:
 1. Checks out the repository and sets up Temurin JDK 21 with Gradle caching (matching `JavaVersion.VERSION_17` bytecode target in `app/build.gradle.kts`).
 2. Computes `versionCode = 2 + github.run_number` and `versionName = 1.0.<run_number>`.
-3. Decodes the signing keystore from `DEBUG_KEYSTORE_BASE64` into `debug.keystore` (matching the key AI Studio uses so in-place updates succeed without signature mismatch).
+3. Decodes the signing keystore from `DEBUG_KEYSTORE_BASE64` into `debug.keystore` (matching the key AI Studio uses so in-place updates succeed without signature mismatch) and decodes `GOOGLE_SERVICES_JSON_BASE64` into `app/google-services.json` if not already tracked.
 4. Builds `:app:assembleDebug`, copies the output to `amka-<versionName>.apk`, computes its SHA-256 checksum and byte size, and prints all release metadata to the Actions Job Summary.
 5. Creates GitHub Release `v<versionName>` with the APK attached and release notes containing `versionCode`, `versionName`, `sizeBytes`, `sha256`, and `downloadUrl`.
 6. If `FIREBASE_SERVICE_ACCOUNT_JSON` is configured, updates `projects/amka-2011/databases/(default)/documents/appConfig/latest` via the Firestore REST API using the commit message (truncated to 2000 characters) as the changelog.
@@ -19,7 +19,11 @@ Add secrets in your GitHub repository under **Settings > Secrets and variables >
    - To ensure CI builds are signed with the exact same certificate as builds installed from AI Studio, set `DEBUG_KEYSTORE_BASE64` to the base64 contents of your workspace `debug.keystore` (or copy the contents of `debug.keystore.base64` from your local workspace).
    - If this secret is missing, the workflow fails immediately rather than generating a mismatched keystore.
 
-2. **`FIREBASE_SERVICE_ACCOUNT_JSON` (Optional)**
+2. **`GOOGLE_SERVICES_JSON_BASE64` (Required)**
+   - Base64-encoded contents of `app/google-services.json`, required by the Google Services Gradle plugin during `:app:assembleDebug`.
+   - The workflow decodes this secret into `app/google-services.json` before assembling the APK (or falls back to an existing `app/google-services.json` if present, failing cleanly if neither exists).
+
+3. **`FIREBASE_SERVICE_ACCOUNT_JSON` (Optional)**
    - Full JSON key of a Google Cloud / Firebase service account in project `amka-2011` with permission to write Firestore documents (e.g., `Cloud Datastore User` / `Firebase Admin`).
    - When present, the workflow automatically patches `/appConfig/latest` with the new release metadata.
    - When absent, the Firestore update step is skipped cleanly without failing the release build, and you can read `sha256`, `sizeBytes`, and `downloadUrl` from the Actions Job Summary or Release notes to update `/appConfig/latest` manually.
