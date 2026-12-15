@@ -98,8 +98,6 @@ jobs:
               _, ext = os.path.splitext(low_base)
               if ext in EXCLUDE_EXTS:
                   return False
-              if "keystore" in low_base or "service-account" in low_base:
-                  return False
 
               if norm in INCLUDE_EXACT or low_base in {"firestore.rules", "firestore.indexes.json"}:
                   return True
