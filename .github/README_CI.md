@@ -35,3 +35,11 @@ Add secrets in your GitHub repository under **Settings > Secrets and variables >
 After pushing or running manually:
 - Check the **Actions** tab to monitor progress and inspect the build summary (`versionCode`, `versionName`, `sha256`, `sizeBytes`, and `downloadUrl`).
 - Check the **Releases** page to download `amka-<versionName>.apk`.
+
+## Automated Source Bundle (`bundle-code.yml`)
+- **What it does:** `.github/workflows/bundle-code.yml` runs on every push to `main` or `master` (ignoring changes under `docs/ALL_CODE.md` and `docs/code/**`) and collects tracked source/config files (`*.kt`, `*.kts`, `*.xml`, `*.yml`, `*.yaml`, `*.md`, `*.json`, `*.pro`, `*.properties`, `firestore.rules`, `firestore.indexes.json`, `gradlew`, `gradle/wrapper/gradle-wrapper.properties`) into a single Markdown file, committing it back with `chore: regenerate code bundle [skip ci]`.
+- **Output location:** `docs/ALL_CODE.md` (or `docs/ALL_CODE.md` indexing `docs/code/*.md` if the bundle exceeds ~4 MB).
+- **Exclusions by design:** Only `git ls-files` tracked files are scanned, and `google-services.json`, `*.keystore`, `*.jks`, `*.p12`, `*.aab`, `*.apk`, `*.jar`, `*.so`, `*.base64`, `.env*`, `local.properties`, binary files, files over 500 KB, and anything under `build/`, `.gradle/`, `.idea/`, or `captures/` are explicitly excluded.
+- **Manual trigger:** Open **Actions > Bundle Source Code for Review > Run workflow** in GitHub.
+- **Reading the raw bundle:** Fetch the raw file URL directly from GitHub:
+  `https://raw.githubusercontent.com/<owner>/<repo>/<branch>/docs/ALL_CODE.md`

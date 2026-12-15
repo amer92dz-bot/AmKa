@@ -1,0 +1,285 @@
+name: Bundle Source Code for Review
+
+on:
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - 'docs/ALL_CODE.md'
+      - 'docs/code/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    name: Generate docs/ALL_CODE.md
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate consolidated source bundle
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import shutil
+          import subprocess
+          from datetime import datetime, timezone
+
+          MAX_FILE_BYTES = 500 * 1024
+          SPLIT_THRESHOLD_BYTES = 4 * 1024 * 1024
+
+          INCLUDE_EXTS = {
+              ".kt",
+              ".kts",
+              ".xml",
+              ".yml",
+              ".yaml",
+              ".md",
+              ".json",
+              ".pro",
+              ".properties",
+          }
+          INCLUDE_EXACT = {
+              "firestore.rules",
+              "firestore.indexes.json",
+              "gradlew",
+              "gradle/wrapper/gradle-wrapper.properties",
+          }
+
+          EXCLUDE_DIRS = {
+              "build",
+              ".gradle",
+              ".idea",
+              "captures",
+              ".build-outputs",
+              ".git",
+          }
+          EXCLUDE_EXTS = {
+              ".keystore",
+              ".jks",
+              ".p12",
+              ".aab",
+              ".apk",
+              ".jar",
+              ".so",
+              ".base64",
+              ".pem",
+              ".key",
+              ".p8",
+              ".pfx",
+              ".der",
+          }
+          EXCLUDE_BASENAMES = {
+              "google-services.json",
+              "local.properties",
+          }
+
+          def is_included(rel_path: str) -> bool:
+              norm = rel_path.replace("\\", "/")
+              if norm == "docs/ALL_CODE.md" or norm.startswith("docs/code/"):
+                  return False
+
+              parts = norm.split("/")
+              dir_parts = parts[:-1]
+              basename = parts[-1]
+              low_base = basename.lower()
+
+              if any(d in EXCLUDE_DIRS for d in dir_parts):
+                  return False
+              if low_base in EXCLUDE_BASENAMES or low_base.startswith(".env"):
+                  return False
+
+              _, ext = os.path.splitext(low_base)
+              if ext in EXCLUDE_EXTS:
+                  return False
+              if "keystore" in low_base or "service-account" in low_base:
+                  return False
+
+              if norm in INCLUDE_EXACT or low_base in {"firestore.rules", "firestore.indexes.json"}:
+                  return True
+              if ext in INCLUDE_EXTS:
+                  return True
+              return False
+
+          def is_binary(path: str, raw: bytes) -> bool:
+              if b"\x00" in raw:
+                  return True
+              if shutil.which("file"):
+                  res = subprocess.run(
+                      ["file", "--mime", "-b", path],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  )
+                  if res.returncode == 0 and "charset=binary" in res.stdout.lower():
+                      return True
+              try:
+                  raw.decode("utf-8")
+              except UnicodeDecodeError:
+                  return True
+              return False
+
+          def lang_for_path(rel_path: str) -> str:
+              low = rel_path.lower()
+              if low.endswith("firestore.rules"):
+                  return "text"
+              _, ext = os.path.splitext(low)
+              return {
+                  ".kt": "kotlin",
+                  ".kts": "kotlin",
+                  ".groovy": "groovy",
+                  ".gradle": "groovy",
+                  ".xml": "xml",
+                  ".yml": "yaml",
+                  ".yaml": "yaml",
+                  ".json": "json",
+                  ".md": "markdown",
+              }.get(ext, "text")
+
+          def fence_for_content(text: str) -> str:
+              runs = [len(m.group(0)) for m in re.finditer(r"`{3,}", text)]
+              width = max(runs, default=2) + 1
+              return "`" * max(3, width)
+
+          git_out = subprocess.check_output(["git", "ls-files", "-z"])
+          tracked = [p.decode("utf-8") for p in git_out.split(b"\x00") if p]
+
+          selected = []
+          skipped = []
+          for rel in sorted(tracked):
+              if not is_included(rel):
+                  continue
+              if not os.path.isfile(rel):
+                  continue
+              size = os.path.getsize(rel)
+              if size > MAX_FILE_BYTES:
+                  skipped.append((rel, f"exceeds {MAX_FILE_BYTES} bytes ({size})"))
+                  continue
+              with open(rel, "rb") as f:
+                  raw = f.read()
+              if is_binary(rel, raw):
+                  skipped.append((rel, "binary"))
+                  continue
+              text = raw.decode("utf-8")
+              selected.append((rel, size, text))
+
+          utc_now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          short_sha = subprocess.check_output(
+              ["git", "rev-parse", "--short", "HEAD"], text=True
+          ).strip()
+          total_source_bytes = sum(sz for _, sz, _ in selected)
+
+          def render_section(rel: str, text: str) -> str:
+              lang = lang_for_path(rel)
+              fence = fence_for_content(text)
+              body = text.rstrip("\n")
+              return f"## {rel}\n{fence}{lang}\n{body}\n{fence}\n"
+
+          def render_bundle(entries, title="AmKa — Full Code Bundle") -> str:
+              lines = [
+                  f"# {title}",
+                  f"Generated at: {utc_now}",
+                  f"Commit: {short_sha}",
+                  f"Files: {len(entries)}",
+                  "",
+                  "## Table of Contents",
+              ]
+              for rel, _, _ in entries:
+                  lines.append(f"- {rel}")
+              lines.extend(["", "---", ""])
+              for rel, _, text in entries:
+                  lines.append(render_section(rel, text))
+              return "\n".join(lines).rstrip() + "\n"
+
+          os.makedirs("docs", exist_ok=True)
+          single_doc = render_bundle(selected)
+          single_bytes = len(single_doc.encode("utf-8"))
+
+          generated_files = []
+          if single_bytes <= SPLIT_THRESHOLD_BYTES:
+              if os.path.isdir("docs/code"):
+                  shutil.rmtree("docs/code")
+              with open("docs/ALL_CODE.md", "w", encoding="utf-8") as f:
+                  f.write(single_doc)
+              generated_files.append(("docs/ALL_CODE.md", single_bytes))
+              mode = "single-file"
+          else:
+              if os.path.isdir("docs/code"):
+                  shutil.rmtree("docs/code")
+              os.makedirs("docs/code", exist_ok=True)
+              groups = {}
+              for item in selected:
+                  rel = item[0]
+                  if "/" in rel:
+                      group_key = rel.split("/", 1)[0].lstrip(".") or "config"
+                  elif rel.startswith("firestore"):
+                      group_key = "firestore"
+                  else:
+                      group_key = "root"
+                  groups.setdefault(group_key, []).append(item)
+
+              index_lines = [
+                  "# AmKa — Full Code Bundle (Split Index)",
+                  f"Generated at: {utc_now}",
+                  f"Commit: {short_sha}",
+                  f"Files: {len(selected)}",
+                  f"Mode: split (single-file output {single_bytes} bytes > {SPLIT_THRESHOLD_BYTES} bytes)",
+                  "",
+                  "## Bundle Parts",
+              ]
+              for group_key in sorted(groups):
+                  part_rel = f"docs/code/{group_key}.md"
+                  part_entries = groups[group_key]
+                  part_doc = render_bundle(part_entries, title=f"AmKa — Code Bundle ({group_key})")
+                  part_bytes = len(part_doc.encode("utf-8"))
+                  with open(part_rel, "w", encoding="utf-8") as f:
+                      f.write(part_doc)
+                  generated_files.append((part_rel, part_bytes))
+                  index_lines.append(f"- [{part_rel}](code/{group_key}.md) ({len(part_entries)} files, {part_bytes} bytes)")
+
+              index_doc = "\n".join(index_lines) + "\n"
+              with open("docs/ALL_CODE.md", "w", encoding="utf-8") as f:
+                  f.write(index_doc)
+              generated_files.insert(0, ("docs/ALL_CODE.md", len(index_doc.encode("utf-8"))))
+              mode = "split"
+
+          total_generated_bytes = sum(sz for _, sz in generated_files)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          summary_lines = [
+              "### AmKa Source Code Bundle",
+              f"- **Mode:** `{mode}`",
+              f"- **Total files bundled:** `{len(selected)}`",
+              f"- **Total source bytes:** `{total_source_bytes}`",
+              f"- **Generated bundle size:** `{total_generated_bytes}` bytes",
+          ]
+          for path_out, sz_out in generated_files:
+              summary_lines.append(f"- **Output:** `{path_out}` (`{sz_out}` bytes)")
+          if skipped:
+              summary_lines.append(f"- **Skipped (>500KB or binary):** `{len(skipped)}`")
+
+          print("\n".join(summary_lines))
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write("\n".join(summary_lines) + "\n")
+          PY
+
+      - name: Commit and push updated bundle
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- docs/ALL_CODE.md
+          if git ls-files --error-unmatch docs/code >/dev/null 2>&1 || [ -d docs/code ]; then
+            git add -A -- docs/code
+          fi
+          if git diff --cached --quiet; then
+            echo "No changes in docs/ALL_CODE.md; skipping commit."
+            exit 0
+          fi
+          git commit -m "chore: regenerate code bundle [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
