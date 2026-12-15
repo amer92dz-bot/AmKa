@@ -1,7 +1,7 @@
 # AmKa — Full Code Bundle
-Generated at: 2026-12-15T07:35:20Z
-Commit: fe7ba7e
-Files: 82
+Generated at: 2026-12-15T07:56:56Z
+Commit: 62a19b5
+Files: 84
 
 ## Table of Contents
 - .github/README_CI.md
@@ -22,6 +22,7 @@ Files: 82
 - app/src/main/java/com/amka/ubayusuf/core/firebase/FirestoreErrorHandler.kt
 - app/src/main/java/com/amka/ubayusuf/core/i18n/LocaleWrapper.kt
 - app/src/main/java/com/amka/ubayusuf/core/preferences/UserPreferencesRepository.kt
+- app/src/main/java/com/amka/ubayusuf/core/security/KeystoreVaultKeyManager.kt
 - app/src/main/java/com/amka/ubayusuf/data/auth/AccountDeletionCoordinator.kt
 - app/src/main/java/com/amka/ubayusuf/data/auth/AuthAndAccountRepository.kt
 - app/src/main/java/com/amka/ubayusuf/data/auth/UsernameDirectory.kt
@@ -66,6 +67,7 @@ Files: 82
 - app/src/test/java/com/amka/ubayusuf/core/crypto/SignalIdentityManagerTest.kt
 - app/src/test/java/com/amka/ubayusuf/core/crypto/SignalMessagingProtocolTest.kt
 - app/src/test/java/com/amka/ubayusuf/core/firebase/FirebaseSparkInitializationTest.kt
+- app/src/test/java/com/amka/ubayusuf/core/security/KeystoreVaultKeyManagerTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/auth/UsernameAndContactFlowTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/local/AmKaDatabaseTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/messaging/ChatRelayEndToEndTest.kt
@@ -239,8 +241,6 @@ jobs:
 
               _, ext = os.path.splitext(low_base)
               if ext in EXCLUDE_EXTS:
-                  return False
-              if "keystore" in low_base or "service-account" in low_base:
                   return False
 
               if norm in INCLUDE_EXACT or low_base in {"firestore.rules", "firestore.indexes.json"}:
@@ -2904,6 +2904,143 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it[Keys.SNOOZED_UPDATE_VERSION_CODE] = versionCode
       it[Keys.SNOOZED_UPDATE_AT_MS] = timestampMs
     }
+  }
+}
+```
+
+## app/src/main/java/com/amka/ubayusuf/core/security/KeystoreVaultKeyManager.kt
+```kotlin
+package com.amka.ubayusuf.core.security
+
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.security.keystore.StrongBoxUnavailableException
+import android.util.Base64
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import com.amka.ubayusuf.core.preferences.vaultScopeForUid
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class WrappedSecret(
+  val ciphertextB64: String,
+  val ivB64: String,
+)
+
+interface KeyWrappingBackend {
+  fun encrypt(plaintext: ByteArray, keyAlias: String): WrappedSecret
+  fun decrypt(wrapped: WrappedSecret, keyAlias: String): ByteArray
+  fun deleteMasterKey(keyAlias: String)
+}
+
+class AndroidKeystoreWrappingBackend : KeyWrappingBackend {
+
+  override fun encrypt(plaintext: ByteArray, keyAlias: String): WrappedSecret {
+    val secretKey = getOrCreateSecretKey(keyAlias)
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+    val iv = cipher.iv
+    val ciphertext = cipher.doFinal(plaintext)
+    return WrappedSecret(
+      ciphertextB64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP),
+      ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP),
+    )
+  }
+
+  override fun decrypt(wrapped: WrappedSecret, keyAlias: String): ByteArray {
+    val secretKey = getExistingSecretKey(keyAlias)
+      ?: throw IllegalStateException("Keystore master key missing for alias=$keyAlias")
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    val iv = Base64.decode(wrapped.ivB64, Base64.NO_WRAP)
+    val ciphertext = Base64.decode(wrapped.ciphertextB64, Base64.NO_WRAP)
+    cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+    return cipher.doFinal(ciphertext)
+  }
+
+  override fun deleteMasterKey(keyAlias: String) {
+    val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    if (keyStore.containsAlias(keyAlias)) {
+      keyStore.deleteEntry(keyAlias)
+    }
+  }
+
+  private fun getExistingSecretKey(keyAlias: String): SecretKey? {
+    val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    return (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
+  }
+
+  private fun getOrCreateSecretKey(keyAlias: String): SecretKey {
+    getExistingSecretKey(keyAlias)?.let { return it }
+    return try {
+      generateKey(keyAlias = keyAlias, useStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+    } catch (_: StrongBoxUnavailableException) {
+      generateKey(keyAlias = keyAlias, useStrongBox = false)
+    }
+  }
+
+  private fun generateKey(keyAlias: String, useStrongBox: Boolean): SecretKey {
+    val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+    val builder =
+      KeyGenParameterSpec.Builder(
+          keyAlias,
+          KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .setRandomizedEncryptionRequired(true)
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && useStrongBox) {
+      builder.setIsStrongBoxBacked(true)
+    }
+    keyGenerator.init(builder.build())
+    return keyGenerator.generateKey()
+  }
+
+  companion object {
+    private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    private const val TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+  }
+}
+
+class KeystoreVaultKeyManager(
+  private val prefsRepo: UserPreferencesRepository,
+  private val backend: KeyWrappingBackend = AndroidKeystoreWrappingBackend(),
+  private val secureRandom: SecureRandom = SecureRandom(),
+) {
+  private val mutex = Mutex()
+
+  suspend fun getOrCreateDatabasePassphrase(uid: String): ByteArray =
+    mutex.withLock {
+      val alias = aliasForUid(uid)
+      val creds = prefsRepo.getUserSecurityCredentials(uid)
+      val existingCipher = creds.wrappedDbKeyB64
+      val existingIv = creds.wrappedDbIvB64
+      if (!existingCipher.isNullOrBlank() && !existingIv.isNullOrBlank()) {
+        return@withLock backend.decrypt(WrappedSecret(existingCipher, existingIv), alias)
+      }
+      val freshKey = ByteArray(32).also { secureRandom.nextBytes(it) }
+      val wrapped = backend.encrypt(freshKey, alias)
+      prefsRepo.saveWrappedDbKey(uid, wrapped.ciphertextB64, wrapped.ivB64)
+      freshKey
+    }
+
+  suspend fun wipeVaultKey(uid: String) {
+    mutex.withLock {
+      prefsRepo.clearUserSecurityData(uid)
+      runCatching { backend.deleteMasterKey(aliasForUid(uid)) }
+    }
+  }
+
+  companion object {
+    fun aliasForUid(uid: String): String = "amka_sqlcipher_master_v1_${vaultScopeForUid(uid)}"
   }
 }
 ```
@@ -14661,6 +14798,99 @@ class FirebaseSparkInitializationTest {
     assertNotNull("Expected default FirebaseFirestore instance", firestore)
     assertSame(FirebaseFirestore.getInstance(firebaseApp!!), firestore)
     assertEquals("amka-2011", firestore?.app?.options?.projectId)
+  }
+}
+```
+
+## app/src/test/java/com/amka/ubayusuf/core/security/KeystoreVaultKeyManagerTest.kt
+```kotlin
+package com.amka.ubayusuf.core.security
+
+import android.util.Base64
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import java.io.File
+import java.security.SecureRandom
+import kotlin.io.path.createTempDirectory
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class KeystoreVaultKeyManagerTest {
+
+  private class FakeKeyWrappingBackend : KeyWrappingBackend {
+    val deletedAliases = mutableSetOf<String>()
+    val usedAliases = mutableSetOf<String>()
+
+    override fun encrypt(plaintext: ByteArray, keyAlias: String): WrappedSecret {
+      usedAliases += keyAlias
+      val mask = keyAlias.hashCode().toByte()
+      val xor = plaintext.map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+      return WrappedSecret(
+        ciphertextB64 = Base64.encodeToString(xor, Base64.NO_WRAP),
+        ivB64 = Base64.encodeToString(byteArrayOf(1, 2, 3, 4), Base64.NO_WRAP),
+      )
+    }
+
+    override fun decrypt(wrapped: WrappedSecret, keyAlias: String): ByteArray {
+      usedAliases += keyAlias
+      val mask = keyAlias.hashCode().toByte()
+      val cipher = Base64.decode(wrapped.ciphertextB64, Base64.NO_WRAP)
+      return cipher.map { (it.toInt() xor mask.toInt()).toByte() }.toByteArray()
+    }
+
+    override fun deleteMasterKey(keyAlias: String) {
+      deletedAliases += keyAlias
+    }
+  }
+
+  @Test
+  fun `passphrases and keystore aliases are isolated per uid and wiped cleanly`() = runTest {
+    val tmpDir = createTempDirectory("amka_key_mgr_test").toFile()
+    val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+    val dataStore =
+      PreferenceDataStoreFactory.create(
+        scope = scope,
+        produceFile = { File(tmpDir, "prefs.preferences_pb") },
+      )
+    val prefsRepo = UserPreferencesRepository(dataStore)
+    val backend = FakeKeyWrappingBackend()
+    val manager = KeystoreVaultKeyManager(prefsRepo, backend, SecureRandom())
+
+    val passU1 = manager.getOrCreateDatabasePassphrase("uid_alpha")
+    val passU2 = manager.getOrCreateDatabasePassphrase("uid_beta")
+    assertEquals(32, passU1.size)
+    assertEquals(32, passU2.size)
+    assertFalse(passU1.contentEquals(passU2))
+
+    val credsU1 = prefsRepo.getUserSecurityCredentials("uid_alpha")
+    val credsU2 = prefsRepo.getUserSecurityCredentials("uid_beta")
+    assertTrue(!credsU1.wrappedDbKeyB64.isNullOrBlank())
+    assertTrue(!credsU2.wrappedDbKeyB64.isNullOrBlank())
+    assertArrayEquals(passU1, manager.getOrCreateDatabasePassphrase("uid_alpha"))
+
+    // Wiping uid_alpha must NOT wipe uid_beta's Keystore alias or wrapped DB key
+    manager.wipeVaultKey("uid_alpha")
+    assertTrue(backend.deletedAliases.contains(KeystoreVaultKeyManager.aliasForUid("uid_alpha")))
+    assertFalse(backend.deletedAliases.contains(KeystoreVaultKeyManager.aliasForUid("uid_beta")))
+    assertNull(prefsRepo.getUserSecurityCredentials("uid_alpha").wrappedDbKeyB64)
+    assertTrue(!prefsRepo.getUserSecurityCredentials("uid_beta").wrappedDbKeyB64.isNullOrBlank())
+    assertArrayEquals(passU2, manager.getOrCreateDatabasePassphrase("uid_beta"))
+
+    tmpDir.deleteRecursively()
   }
 }
 ```
