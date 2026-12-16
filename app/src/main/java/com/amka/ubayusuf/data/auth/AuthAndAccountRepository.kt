@@ -32,12 +32,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -66,6 +71,15 @@ sealed interface AccountGateState {
   data class Rejected(val profile: UserProfileDoc) : AccountGateState
   data class Suspended(val profile: UserProfileDoc) : AccountGateState
   data class DeletedTombstoned(val uid: String) : AccountGateState
+  data class NeedsLocalIdentityRecovery(
+    val profile: UserProfileDoc,
+    val isAdmin: Boolean,
+    val securityState: SecurityStateDoc?,
+    val unackedAlerts: List<SecurityAlertDoc>,
+    val activeDeviceId: String,
+    val localVaultCorrupted: Boolean = false,
+  ) : AccountGateState
+
   data class Approved(
     val profile: UserProfileDoc,
     val isAdmin: Boolean,
@@ -76,6 +90,36 @@ sealed interface AccountGateState {
 
   data class Error(val message: String) : AccountGateState
 }
+
+enum class LocalIdentityHealth {
+  READY,
+  MISSING_IDENTITY,
+  VAULT_UNAVAILABLE,
+}
+
+interface AccountGatePort {
+  val authUidFlow: Flow<String?>
+  fun currentUid(): String?
+  fun currentUserDisplayName(): String?
+  fun currentUserEmail(): String?
+  fun observeUserDoc(uid: String): Flow<AmKaResult<UserProfileDoc?>>
+  fun observeSecurityState(uid: String): Flow<AmKaResult<SecurityStateDoc?>>
+  fun observeAdminStatus(uid: String): Flow<Boolean>
+  fun observeUnackedAlerts(uid: String): Flow<List<SecurityAlertDoc>>
+  suspend fun performIdentityAndDeviceReinitialization(
+    uid: String,
+    localDeviceId: String,
+  ): AmKaResult<Unit>
+
+  suspend fun signOut() {}
+}
+
+private data class GateRemoteTuple(
+  val userRes: AmKaResult<UserProfileDoc?>,
+  val secRes: AmKaResult<SecurityStateDoc?>,
+  val isAdmin: Boolean,
+  val alerts: List<SecurityAlertDoc>,
+)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AuthAndAccountRepository(
@@ -88,54 +132,87 @@ class AuthAndAccountRepository(
   private val deletionCoordinator: AccountDeletionCoordinator,
   private val usernameDirectoryPort: UsernameDirectoryPort =
     FirestoreUsernameDirectoryPort { sparkProvider.firestore },
+  private val gatePort: AccountGatePort? = null,
 ) {
 
   val isFirebaseConfigured: Boolean
     get() = sparkProvider.isConfigured
 
+  private val _localIdentityRefreshTrigger = MutableStateFlow(0L)
+  val localIdentityRefreshTrigger: StateFlow<Long> = _localIdentityRefreshTrigger.asStateFlow()
+
+  fun notifyLocalIdentityChanged() {
+    _localIdentityRefreshTrigger.update { it + 1L }
+  }
+
   val authUidFlow: Flow<String?> =
-    callbackFlow {
-      val auth = sparkProvider.auth
-      if (auth == null) {
-        trySend(null)
-        awaitClose {}
-        return@callbackFlow
+    gatePort?.authUidFlow
+      ?: callbackFlow {
+        val auth = sparkProvider.auth
+        if (auth == null) {
+          trySend(null)
+          awaitClose {}
+          return@callbackFlow
+        }
+        val listener = FirebaseAuth.AuthStateListener { fa -> trySend(fa.currentUser?.uid) }
+        auth.addAuthStateListener(listener)
+        trySend(auth.currentUser?.uid)
+        awaitClose { auth.removeAuthStateListener(listener) }
       }
-      val listener = FirebaseAuth.AuthStateListener { fa -> trySend(fa.currentUser?.uid) }
-      auth.addAuthStateListener(listener)
-      trySend(auth.currentUser?.uid)
-      awaitClose { auth.removeAuthStateListener(listener) }
-    }
 
   fun observeGateState(): Flow<AccountGateState> =
     authUidFlow.flatMapLatest { uid ->
       val db = sparkProvider.firestore
-      if (uid == null || db == null) {
+      if (uid == null || (gatePort == null && db == null)) {
         flowOf(AccountGateState.Unauthenticated)
       } else {
-        val localDeviceIdFlow = flow { emit(getOrCreateLocalDeviceId(uid)) }
+        val localStateFlow =
+          localIdentityRefreshTrigger.map {
+            val localDeviceId = getOrCreateLocalDeviceId(uid)
+            val identityHealth = checkLocalIdentityHealth(uid)
+            localDeviceId to identityHealth
+          }
+        val remoteFlow =
+          combine(
+            gatePort?.observeUserDoc(uid) ?: observeUserDoc(db!!, uid),
+            gatePort?.observeSecurityState(uid) ?: observeSecurityState(db!!, uid),
+            gatePort?.observeAdminStatus(uid) ?: observeAdminStatus(db!!, uid),
+            gatePort?.observeUnackedAlerts(uid) ?: observeUnackedAlerts(db!!, uid),
+          ) { userRes, secRes, isAdmin, alerts ->
+            GateRemoteTuple(userRes, secRes, isAdmin, alerts)
+          }
         combine(
-          observeUserDoc(db, uid),
-          observeSecurityState(db, uid),
-          observeAdminStatus(db, uid),
-          observeUnackedAlerts(db, uid),
-          localDeviceIdFlow,
-        ) { userRes, secRes, isAdmin, alerts, localDeviceId ->
+          remoteFlow,
+          prefsRepo.preferences.map { it.pendingDeletionUid }.distinctUntilChanged(),
+          localStateFlow,
+        ) { remote, pendingDeletionUid, (localDeviceId, identityHealth) ->
+          val userRes = remote.userRes
+          val secRes = remote.secRes
+          val isAdmin = remote.isAdmin
+          val alerts = remote.alerts
+
           if (secRes is AmKaResult.Error && userRes is AmKaResult.Error) {
             return@combine AccountGateState.Error(userRes.message)
           }
           val user = (userRes as? AmKaResult.Success)?.data
           val sec = (secRes as? AmKaResult.Success)?.data
 
-          if (sec?.accountDeleted == true || user?.status == UserProfileDoc.STATUS_DELETED) {
+          if (
+            pendingDeletionUid == uid ||
+              sec?.accountDeleted == true ||
+              user?.status == UserProfileDoc.STATUS_DELETED
+          ) {
             return@combine AccountGateState.DeletedTombstoned(uid)
           }
           if (user == null) {
-            val firebaseUser = sparkProvider.auth?.currentUser
-            val (first, last) = splitDisplayName(firebaseUser?.displayName)
+            val displayName =
+              gatePort?.currentUserDisplayName() ?: sparkProvider.auth?.currentUser?.displayName
+            val email =
+              gatePort?.currentUserEmail() ?: sparkProvider.auth?.currentUser?.email.orEmpty()
+            val (first, last) = splitDisplayName(displayName)
             return@combine AccountGateState.NeedsProfileCompletion(
               uid = uid,
-              email = firebaseUser?.email.orEmpty(),
+              email = email,
               suggestedFirstName = first,
               suggestedLastName = last,
             )
@@ -152,14 +229,27 @@ class AuthAndAccountRepository(
               AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
             UserProfileDoc.STATUS_REJECTED -> AccountGateState.Rejected(profile = user)
             UserProfileDoc.STATUS_SUSPENDED -> AccountGateState.Suspended(profile = user)
-            UserProfileDoc.STATUS_APPROVED ->
-              AccountGateState.Approved(
-                profile = user,
-                isAdmin = isAdmin,
-                securityState = sec,
-                unackedAlerts = alerts,
-                activeDeviceId = localDeviceId,
-              )
+            UserProfileDoc.STATUS_APPROVED -> {
+              val secMissingDevice = sec != null && sec.activeDeviceId.isBlank()
+              if (identityHealth != LocalIdentityHealth.READY || secMissingDevice) {
+                AccountGateState.NeedsLocalIdentityRecovery(
+                  profile = user,
+                  isAdmin = isAdmin,
+                  securityState = sec,
+                  unackedAlerts = alerts,
+                  activeDeviceId = localDeviceId,
+                  localVaultCorrupted = identityHealth == LocalIdentityHealth.VAULT_UNAVAILABLE,
+                )
+              } else {
+                AccountGateState.Approved(
+                  profile = user,
+                  isAdmin = isAdmin,
+                  securityState = sec,
+                  unackedAlerts = alerts,
+                  activeDeviceId = localDeviceId,
+                )
+              }
+            }
             else -> AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
           }
         }
@@ -231,6 +321,38 @@ class AuthAndAccountRepository(
     return ensureIdentityAndDeviceBinding(user, firstName = null, lastName = null, username = null, phone = "")
   }
 
+  suspend fun reinitializeLocalEncryptionKeys(): AmKaResult<Unit> {
+    if (gatePort != null) {
+      val uid = gatePort.currentUid() ?: return AmKaResult.Error("Not signed in.")
+      val localDeviceId = getOrCreateLocalDeviceId(uid)
+      val res = gatePort.performIdentityAndDeviceReinitialization(uid, localDeviceId)
+      if (res is AmKaResult.Success) {
+        notifyLocalIdentityChanged()
+      }
+      return res
+    }
+    return reclaimDeviceForCurrentAccount()
+  }
+
+  suspend fun checkLocalIdentityHealth(uid: String): LocalIdentityHealth =
+    withContext(Dispatchers.IO) {
+      val identity =
+        runCatching {
+          databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid)
+        }.getOrElse {
+          return@withContext LocalIdentityHealth.VAULT_UNAVAILABLE
+        }
+      if (
+        identity == null ||
+          identity.identityKeyPairB64.isBlank() ||
+          identity.identityKeyPubB64.isBlank()
+      ) {
+        LocalIdentityHealth.MISSING_IDENTITY
+      } else {
+        LocalIdentityHealth.READY
+      }
+    }
+
   suspend fun completePendingProfile(
     firstName: String,
     lastName: String,
@@ -282,6 +404,7 @@ class AuthAndAccountRepository(
     withContext(NonCancellable) {
       markPresenceOfflineBeforeSignOut()
       runCatching { sparkProvider.auth?.signOut() }
+      runCatching { gatePort?.signOut() }
       credentialAuthHelper.clearCredentialState(appContext)
       databaseProvider.closeSession()
     }
@@ -781,7 +904,8 @@ class AuthAndAccountRepository(
         if (sec?.accountDeleted == true) {
           return AmKaResult.Error("This account was permanently deleted and cannot be reactivated.")
         }
-        val localIdentity = databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid)
+        val localIdentity =
+          runCatching { databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid) }.getOrNull()
         val needsDeviceRotation =
           sec != null && (sec.activeDeviceId != localDeviceId || localIdentity == null)
         if (sec != null && needsDeviceRotation && userSnap.exists()) {
@@ -870,6 +994,7 @@ class AuthAndAccountRepository(
       batch1.commit().await()
 
       commitPrivateInfoAndPreKeys(db, user, phone, bundle)
+      notifyLocalIdentityChanged()
       AmKaResult.Success(Unit)
     } catch (e: Exception) {
       if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && username != null) {
@@ -941,7 +1066,7 @@ class AuthAndAccountRepository(
     // Generate a fresh distinct deviceId if local signal identity was wiped (e.g., reinstall) so rules accept activeDeviceId != existing().activeDeviceId.
     val effectiveNewDeviceId =
       if (newDeviceId == sec.activeDeviceId) {
-        signalIdentityManager.generateDeviceId().also { prefsRepo.saveDeviceId(uid, it) }
+        signalIdentityManager.generateDeviceId()
       } else newDeviceId
 
     val nextSeq = sec.bindingSeq + 1L
@@ -949,8 +1074,9 @@ class AuthAndAccountRepository(
     val deviceLabel = buildDeviceLabel()
     val alertId = "alert_$nextSeq"
     val bundle = signalIdentityManager.generateIdentityAndPreKeys(keyVersion = nextKeyVersion)
-    saveLocalSignalMaterial(uid, effectiveNewDeviceId, bundle)
 
+    // Commit Firestore rotation FIRST so a PERMISSION_DENIED (e.g., stale auth_time > 300s) never leaves
+    // local SQLCipher out-of-sync with remote /securityState and /keyBundles.
     val batch1 = db.batch()
     batch1.update(
       db.collection("securityState").document(uid),
@@ -1004,6 +1130,14 @@ class AuthAndAccountRepository(
     )
     batch1.commit().await()
 
+    if (!runCatching { databaseProvider.getDatabaseForUser(uid).isOpen }.getOrDefault(false)) {
+      databaseProvider.closeAndWipe(uid)
+    }
+    if (effectiveNewDeviceId != newDeviceId) {
+      prefsRepo.saveDeviceId(uid, effectiveNewDeviceId)
+    }
+    saveLocalSignalMaterial(uid, effectiveNewDeviceId, bundle)
+
     val batch2 = db.batch()
     val otksCol = db.collection("keyBundles").document(uid).collection("oneTimePreKeys")
     bundle.oneTimePreKeys.forEach { otk ->
@@ -1034,6 +1168,7 @@ class AuthAndAccountRepository(
         )
       )
     )
+    notifyLocalIdentityChanged()
   }
 
   private suspend fun saveLocalSignalMaterial(

@@ -47,6 +47,12 @@
     <string name="gate_superseded_title">تم استبدال هذا الجهاز بتسجيل دخول آخر</string>
     <string name="gate_superseded_body">أصبح جهاز آخر هو الهوية النشطة لهذا الحساب (التسلسل #%1$d). أعد تسجيل الدخول لإعادة تفويض هذا الجهاز وتدوير المفاتيح.</string>
     <string name="gate_reclaim_device">إعادة تفويض هذا الجهاز</string>
+    <string name="gate_local_identity_title">مفاتيح التشفير مفقودة على هذا الجهاز</string>
+    <string name="gate_local_identity_body">مفاتيح التشفير المحلية مفقودة على هذا الجهاز (مثلاً بعد مسح بيانات التطبيق أو استعادتها). لا يمكن إرسال الرسائل المشفّرة أو فك تشفيرها حتى يتم إنشاء مفاتيح جديدة على هذا الجهاز.</string>
+    <string name="gate_local_identity_note">سيرى أفراد العائلة إشعاراً بأن هذا الجهاز يستخدم هوية تشفير جديدة.</string>
+    <string name="gate_reinit_keys">إعادة تهيئة مفاتيح التشفير</string>
+    <string name="gate_local_identity_missing_error">مفاتيح التشفير المحلية مفقودة على هذا الجهاز. أعد تهيئة مفاتيح التشفير لمتابعة المراسلة.</string>
+    <string name="gate_err_recent_auth_required">يتطلب هذا الإجراء الأمني تسجيل دخول حديثاً. يرجى تسجيل الخروج ثم إعادة تسجيل الدخول للمتابعة.</string>
     <string name="gate_refresh_status">تحديث الحالة</string>
     <string name="gate_sign_out">تسجيل الخروج</string>
 

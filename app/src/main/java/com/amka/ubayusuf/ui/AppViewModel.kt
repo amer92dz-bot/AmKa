@@ -2,11 +2,13 @@ package com.amka.ubayusuf.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.amka.ubayusuf.R
 import com.amka.ubayusuf.core.firebase.AmKaResult
+import com.amka.ubayusuf.core.firebase.unwrapFirebaseException
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.core.preferences.ThemeMode
@@ -20,6 +22,7 @@ import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.AttachmentReadOutcome
 import com.amka.ubayusuf.data.messaging.ChatRelayRepository
 import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
+import com.amka.ubayusuf.data.messaging.MissingLocalSignalIdentityException
 import com.amka.ubayusuf.data.messaging.SafetyNumberInfo
 import com.amka.ubayusuf.data.remote.FamilyMemberOverview
 import com.amka.ubayusuf.data.remote.UserProfileDoc
@@ -29,6 +32,8 @@ import com.amka.ubayusuf.data.update.AppUpdateInstallState
 import com.amka.ubayusuf.data.update.AppUpdateMetadata
 import com.amka.ubayusuf.data.update.AppUpdateRepository
 import com.amka.ubayusuf.ui.chat.PendingAttachmentPreview
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -88,6 +94,7 @@ data class AppUiState(
   val isLocalVaultReady: Boolean = false,
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
+  @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
   val familyOverviews: List<FamilyMemberOverview> = emptyList(),
   val localContacts: List<LocalContact> = emptyList(),
@@ -103,6 +110,7 @@ data class AppUiState(
 private data class FeedbackState(
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
+  @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
 )
 
@@ -142,6 +150,16 @@ class AppViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountGateState.Loading)
 
   init {
+    viewModelScope.launch {
+      chatRepo.missingLocalIdentityUid
+        .filterNotNull()
+        .collect { _ ->
+          chatRepo.clearMissingLocalIdentitySignal()
+          chatRepo.stopSync()
+          authRepo.notifyLocalIdentityChanged()
+        }
+    }
+
     viewModelScope.launch {
       authRepo.authUidFlow
         .distinctUntilChanged()
@@ -216,7 +234,7 @@ class AppViewModel(
   }
 
   private val vaultReadyFlow: StateFlow<Boolean> =
-    authRepo.authUidFlow
+    combine(authRepo.authUidFlow, authRepo.localIdentityRefreshTrigger) { uid, _ -> uid }
       .map { uid ->
         if (uid == null) {
           chatRepo.stopSync()
@@ -358,6 +376,7 @@ class AppViewModel(
           isLocalVaultReady = isVaultOpen,
           isBusy = aux.feedback.isBusy,
           errorMessage = aux.feedback.errorMessage,
+          errorMessageRes = aux.feedback.errorMessageRes,
           statusMessage = aux.feedback.statusMessage,
           familyOverviews = bundle.overviews,
           localContacts = bundle.contacts,
@@ -381,7 +400,8 @@ class AppViewModel(
   }
 
   fun clearFeedback() {
-    feedback.value = feedback.value.copy(errorMessage = null, statusMessage = null)
+    feedback.value =
+      feedback.value.copy(errorMessage = null, errorMessageRes = null, statusMessage = null)
   }
 
   fun signInWithEmail(email: String, password: String) {
@@ -411,6 +431,20 @@ class AppViewModel(
 
   fun reclaimDevice() {
     runAction { authRepo.reclaimDeviceForCurrentAccount() }
+  }
+
+  fun reinitializeEncryptionKeys() {
+    val recoveryUid = (uiState.value.gateState as? AccountGateState.NeedsLocalIdentityRecovery)?.profile?.uid
+    runAction {
+      authRepo.reinitializeLocalEncryptionKeys().also { res ->
+        if (res is AmKaResult.Success) {
+          chatRepo.clearMissingLocalIdentitySignal()
+          if (recoveryUid != null) {
+            chatRepo.invalidateCachedStore(recoveryUid)
+          }
+        }
+      }
+    }
   }
 
   fun completePendingProfile(
@@ -896,9 +930,34 @@ class AppViewModel(
         is AmKaResult.Success ->
           feedback.value = FeedbackState(isBusy = false, statusMessage = successMessage)
         is AmKaResult.Error ->
-          feedback.value = FeedbackState(isBusy = false, errorMessage = res.message)
+          feedback.value = resolveErrorFeedback(res)
       }
     }
+  }
+
+  private fun resolveErrorFeedback(err: AmKaResult.Error): FeedbackState {
+    val cause = err.cause?.let { unwrapFirebaseException(it) } ?: err.cause
+    if (cause is MissingLocalSignalIdentityException) {
+      authRepo.notifyLocalIdentityChanged()
+      return FeedbackState(
+        isBusy = false,
+        errorMessageRes = R.string.gate_local_identity_missing_error,
+      )
+    }
+    val isRecentAuth =
+      cause is FirebaseAuthRecentLoginRequiredException ||
+        (cause is FirebaseFirestoreException &&
+          cause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+          uiState.value.gateState.let {
+            it is AccountGateState.NeedsLocalIdentityRecovery || it is AccountGateState.DeviceSuperseded
+          })
+    if (isRecentAuth) {
+      return FeedbackState(
+        isBusy = false,
+        errorMessageRes = R.string.gate_err_recent_auth_required,
+      )
+    }
+    return FeedbackState(isBusy = false, errorMessage = err.message)
   }
 
   companion object {

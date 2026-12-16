@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -103,6 +104,7 @@ fun GateStatusScreen(
   onPrimaryAction: (() -> Unit)? = null,
   onSignOut: () -> Unit,
   errorMessage: String? = null,
+  isBusy: Boolean = false,
   modifier: Modifier = Modifier,
   uid: String = "",
   firstName: String? = null,
@@ -139,6 +141,12 @@ fun GateStatusScreen(
           Icons.Rounded.PhonelinkLock,
           R.string.gate_superseded_title,
           stringResource(R.string.gate_superseded_body, bindingSeq.toInt()),
+        )
+      GateScreenKind.LOCAL_IDENTITY_RECOVERY ->
+        Triple(
+          Icons.Rounded.Security,
+          R.string.gate_local_identity_title,
+          stringResource(R.string.gate_local_identity_body),
         )
       GateScreenKind.ERROR ->
         Triple(
@@ -205,24 +213,81 @@ fun GateStatusScreen(
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
           )
+          val preservesBodyOnError =
+            kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY || kind == GateScreenKind.SUPERSEDED
           Text(
-            text = errorMessage ?: bodyText,
+            text = if (preservesBodyOnError) bodyText else (errorMessage ?: bodyText),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
           )
+          if (kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY) {
+            Text(
+              text = stringResource(R.string.gate_local_identity_note),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.testTag("gate_local_identity_note"),
+            )
+          }
+          if (preservesBodyOnError && !errorMessage.isNullOrBlank()) {
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer,
+              shape = MaterialTheme.shapes.small,
+              modifier = Modifier.fillMaxWidth().testTag("gate_error_message"),
+            ) {
+              Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+          }
           Spacer(Modifier.size(4.dp))
           if (kind == GateScreenKind.SUPERSEDED && onPrimaryAction != null) {
             Button(
               onClick = onPrimaryAction,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_reclaim_device_button"),
             ) {
+              if (isBusy) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.size(8.dp))
+              }
               Text(stringResource(R.string.gate_reclaim_device))
             }
           }
-          if (kind == GateScreenKind.PENDING || kind == GateScreenKind.SUPERSEDED) {
+          if (kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY && onPrimaryAction != null) {
+            Button(
+              onClick = onPrimaryAction,
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_reinit_keys_button"),
+            ) {
+              if (isBusy) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.size(8.dp))
+              }
+              Text(stringResource(R.string.gate_reinit_keys))
+            }
+          }
+          if (
+            kind == GateScreenKind.PENDING ||
+              kind == GateScreenKind.SUPERSEDED ||
+              kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY
+          ) {
             OutlinedButton(
               onClick = onSignOut,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_sign_out_button"),
             ) {
               Icon(
@@ -236,6 +301,7 @@ fun GateStatusScreen(
           } else {
             Button(
               onClick = onSignOut,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_sign_out_button"),
             ) {
               Icon(
@@ -259,5 +325,6 @@ enum class GateScreenKind {
   SUSPENDED,
   DELETED,
   SUPERSEDED,
+  LOCAL_IDENTITY_RECOVERY,
   ERROR,
 }

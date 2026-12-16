@@ -47,6 +47,12 @@
     <string name="gate_superseded_title">Device Replaced by Another Sign-In</string>
     <string name="gate_superseded_body">Another device became the active Signal identity for this account (binding #%1$d). Re-verify or sign in again to re-authorize this device.</string>
     <string name="gate_reclaim_device">Re-authorize This Device</string>
+    <string name="gate_local_identity_title">Encryption Keys Missing on This Device</string>
+    <string name="gate_local_identity_body">Your local encryption keys are missing on this device (for example, app data was cleared or restored). Messaging cannot send or decrypt messages until new encryption keys are created here.</string>
+    <string name="gate_local_identity_note">Your contacts will see a notice that this device is using a new encryption identity.</string>
+    <string name="gate_reinit_keys">Re-initialize encryption keys</string>
+    <string name="gate_local_identity_missing_error">Local encryption keys are missing on this device. Re-initialize your encryption keys to continue messaging.</string>
+    <string name="gate_err_recent_auth_required">A recent sign-in is required for this security action. Please sign out and sign in again to continue.</string>
     <string name="gate_refresh_status">Check Status</string>
     <string name="gate_sign_out">Sign Out</string>
 

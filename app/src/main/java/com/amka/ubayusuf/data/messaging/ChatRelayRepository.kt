@@ -39,6 +39,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -626,6 +629,9 @@ class FirestoreChatRelayRemotePort(
   }
 }
 
+class MissingLocalSignalIdentityException :
+  IllegalStateException("MISSING_LOCAL_SIGNAL_IDENTITY")
+
 /**
  * Coordinates end-to-end encrypted messaging over Firebase Spark temporary relay + atomic
  * OTK lease transactions, keeping all plaintext and Signal ratchet state strictly inside
@@ -643,10 +649,16 @@ class ChatRelayRepository(
   private val storesByUid = ConcurrentHashMap<String, SqlCipherSignalProtocolStore>()
   private val inFlightInboundIds = ConcurrentHashMap.newKeySet<String>()
   private val decryptedAttachmentPendingByMsgId = ConcurrentHashMap<String, com.amka.ubayusuf.core.crypto.DecryptedWirePayload>()
+  private val _missingLocalIdentityUid = MutableStateFlow<String?>(null)
+  val missingLocalIdentityUid: StateFlow<String?> = _missingLocalIdentityUid.asStateFlow()
   private var syncUid: String? = null
   private var syncScopeJob: Job? = null
   private var relayReg: AutoCloseable? = null
   private var ackReg: AutoCloseable? = null
+
+  fun clearMissingLocalIdentitySignal() {
+    _missingLocalIdentityUid.value = null
+  }
 
   fun observeConversations(uid: String?): Flow<List<ConversationEntity>> {
     if (uid.isNullOrBlank()) return flowOf(emptyList())
@@ -796,8 +808,16 @@ class ChatRelayRepository(
     cryptoMutex.withLock {
       val store =
         getOrOpenStoreLocked(selfUid)
-          ?: return AmKaResult.Error("Signal identity not initialized.")
-      val localDb = databaseProvider.getDatabaseForUser(selfUid)
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return@withLock AmKaResult.Error("", MissingLocalSignalIdentityException())
+          }
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return@withLock AmKaResult.Error("", MissingLocalSignalIdentityException())
+          }
 
       if (fetchLatestRemoteIfNeeded && remotePort.isAvailable) {
         val bundleDoc = remotePort.fetchPeerKeyBundle(peerUid)
@@ -836,7 +856,12 @@ class ChatRelayRepository(
     if (!remotePort.isAvailable) {
       return AmKaResult.Error("Firebase backend is not configured.")
     }
-    val localDb = databaseProvider.getDatabaseForUser(selfUid)
+    val localDb =
+      runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+        ?: run {
+          _missingLocalIdentityUid.value = selfUid
+          return AmKaResult.Error("", MissingLocalSignalIdentityException())
+        }
     val conversationId = openConversation(selfUid, peerUid, peerName)
     val conv = localDb.conversationDao().getConversation(conversationId)
     val ttlMs =
@@ -863,7 +888,7 @@ class ChatRelayRepository(
         cryptoMutex.withLock {
           val store =
             getOrOpenStoreLocked(selfUid)
-              ?: throw IllegalStateException("Local Signal identity store unavailable.")
+              ?: throw MissingLocalSignalIdentityException()
           if (!signalEngine.hasSession(store, peerUid)) {
             val peerMaterial = remotePort.fetchAndClaimPeerPreKeyMaterial(selfUid, peerUid)
             signalEngine.establishSession(store, peerMaterial)
@@ -913,6 +938,10 @@ class ChatRelayRepository(
         )
       }
       AmKaResult.Success(Unit)
+    } catch (e: MissingLocalSignalIdentityException) {
+      _missingLocalIdentityUid.value = selfUid
+      localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
+      AmKaResult.Error("", e)
     } catch (e: UntrustedIdentityException) {
       localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
       localDb.conversationDao().updateIdentityChanged(conversationId, true)
@@ -945,7 +974,12 @@ class ChatRelayRepository(
     val safeName = LocalAttachmentStorage.sanitizeFileName(fileName)
     val safeMime = mimeType.ifBlank { "application/octet-stream" }
     val trimmedCaption = captionText.trim()
-    val localDb = databaseProvider.getDatabaseForUser(selfUid)
+    val localDb =
+      runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+        ?: run {
+          _missingLocalIdentityUid.value = selfUid
+          return AmKaResult.Error("", MissingLocalSignalIdentityException())
+        }
     val conversationId = openConversation(selfUid, peerUid, peerName)
     val conv = localDb.conversationDao().getConversation(conversationId)
     val ttlMs =
@@ -984,7 +1018,7 @@ class ChatRelayRepository(
         cryptoMutex.withLock {
           val store =
             getOrOpenStoreLocked(selfUid)
-              ?: throw IllegalStateException("Local Signal identity store unavailable.")
+              ?: throw MissingLocalSignalIdentityException()
           if (!signalEngine.hasSession(store, peerUid)) {
             val peerMaterial = remotePort.fetchAndClaimPeerPreKeyMaterial(selfUid, peerUid)
             signalEngine.establishSession(store, peerMaterial)
@@ -1047,6 +1081,10 @@ class ChatRelayRepository(
         )
       }
       AmKaResult.Success(Unit)
+    } catch (e: MissingLocalSignalIdentityException) {
+      _missingLocalIdentityUid.value = selfUid
+      localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
+      AmKaResult.Error("", e)
     } catch (e: UntrustedIdentityException) {
       localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
       localDb.conversationDao().updateIdentityChanged(conversationId, true)
@@ -1102,7 +1140,12 @@ class ChatRelayRepository(
     val messageId = item.messageId.ifBlank { item.docId }
     if (!inFlightInboundIds.add(messageId)) return
     try {
-      val localDb = runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull() ?: return
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return
+          }
 
       // Idempotency guard if duplicate snapshot arrives after local persistence when relay delete was interrupted.
       if (localDb.messageDao().getMessage(messageId) != null) {
@@ -1115,7 +1158,12 @@ class ChatRelayRepository(
         decryptedAttachmentPendingByMsgId[messageId]
           ?: try {
             cryptoMutex.withLock {
-              val store = getOrOpenStoreLocked(selfUid) ?: return
+              val store =
+                getOrOpenStoreLocked(selfUid)
+                  ?: run {
+                    _missingLocalIdentityUid.value = selfUid
+                    return
+                  }
               val outcome =
                 signalEngine.decryptEnvelope(
                   store = store,

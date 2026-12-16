@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
@@ -69,6 +70,7 @@ class MainActivity : ComponentActivity() {
               onSignInGoogle = { appViewModel.signInWithGoogle(this@MainActivity) },
               onCompleteProfile = appViewModel::completePendingProfile,
               onReclaimDevice = appViewModel::reclaimDevice,
+              onReinitializeEncryptionKeys = appViewModel::reinitializeEncryptionKeys,
               onForgotPassword = { email ->
                 appViewModel.sendPasswordReset(
                   email = email,
@@ -127,6 +129,7 @@ fun AmKaRootContent(
   onSignInGoogle: () -> Unit,
   onCompleteProfile: (String, String, String, String) -> Unit,
   onReclaimDevice: () -> Unit,
+  onReinitializeEncryptionKeys: () -> Unit = {},
   onForgotPassword: (String) -> Unit,
   onSignOut: () -> Unit,
   onAcknowledgeAlert: (String) -> Unit,
@@ -155,6 +158,9 @@ fun AmKaRootContent(
   onOpenUnknownSourcesSettings: () -> Unit = {},
   onRetryInstallAfterPermission: () -> Unit = {},
 ) {
+  val resolvedErrorMessage =
+    uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
+
   when (val gate = uiState.gateState) {
     is AccountGateState.Approved -> {
       key(gate.profile.uid) {
@@ -170,7 +176,7 @@ fun AmKaRootContent(
             messages = activeConv.messages,
             safetyNumberInfo = activeConv.safetyNumberInfo,
             isBusy = uiState.isBusy,
-            errorMessage = uiState.errorMessage,
+            errorMessage = resolvedErrorMessage,
             onBack = onCloseConversation,
             onSendMessage = onSendMessage,
             onDraftChanged = onDraftChanged,
@@ -203,7 +209,7 @@ fun AmKaRootContent(
             themeMode = uiState.preferences.themeMode,
             language = uiState.preferences.language,
             isBusy = uiState.isBusy,
-            errorMessage = uiState.errorMessage,
+            errorMessage = resolvedErrorMessage,
             statusMessage = uiState.statusMessage,
             onAcknowledgeAlert = onAcknowledgeAlert,
             onSelectTheme = onSelectTheme,
@@ -248,7 +254,7 @@ fun AmKaRootContent(
               AuthScreen(
                 isFirebaseConfigured = uiState.isFirebaseConfigured,
                 isBusy = uiState.isBusy,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
                 statusMessage = uiState.statusMessage,
                 currentTheme = uiState.preferences.themeMode,
                 currentLanguage = uiState.preferences.language,
@@ -268,7 +274,7 @@ fun AmKaRootContent(
                 suggestedLastName = gate.suggestedLastName,
                 email = gate.email,
                 isBusy = uiState.isBusy,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
                 onSubmit = onCompleteProfile,
                 onSignOut = onSignOut,
               )
@@ -280,7 +286,24 @@ fun AmKaRootContent(
                 memberName = gate.profile.fullName,
                 bindingSeq = gate.bindingSeq,
                 onPrimaryAction = onReclaimDevice,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
+                isBusy = uiState.isBusy,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.NeedsLocalIdentityRecovery -> {
+              GateStatusScreen(
+                kind = GateScreenKind.LOCAL_IDENTITY_RECOVERY,
+                memberName = gate.profile.fullName,
+                unackedAlerts = gate.unackedAlerts,
+                onAcknowledgeAlert = onAcknowledgeAlert,
+                onPrimaryAction = onReinitializeEncryptionKeys,
+                errorMessage = resolvedErrorMessage,
+                isBusy = uiState.isBusy,
                 onSignOut = onSignOut,
                 uid = gate.profile.uid,
                 firstName = gate.profile.firstName,
