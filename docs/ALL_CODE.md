@@ -1,7 +1,7 @@
 # AmKa — Full Code Bundle
-Generated at: 2026-12-16T07:42:14Z
-Commit: 6312943
-Files: 88
+Generated at: 2026-12-16T07:51:20Z
+Commit: 1c8f7c4
+Files: 89
 
 ## Table of Contents
 - .github/README_CI.md
@@ -11,6 +11,7 @@ Files: 88
 - app/proguard-rules.pro
 - app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/3.json
 - app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/4.json
+- app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/5.json
 - app/src/androidTest/java/com/amka/ubayusuf/ExampleInstrumentedTest.kt
 - app/src/main/AndroidManifest.xml
 - app/src/main/java/com/amka/ubayusuf/AmKaApplication.kt
@@ -2155,6 +2156,821 @@ dependencies {
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
       "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c253525b8b89edf9487ed10fcaaa1ffd')"
+    ]
+  }
+}
+```
+
+## app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/5.json
+```json
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 5,
+    "identityHash": "4558946eeadd918bc40ed18f59017893",
+    "entities": [
+      {
+        "tableName": "members",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `firstName` TEXT NOT NULL, `lastName` TEXT NOT NULL, `photoUrl` TEXT, `status` TEXT NOT NULL, `hideOnlineStatus` INTEGER NOT NULL, `hideLastSeen` INTEGER NOT NULL, `isOnline` INTEGER NOT NULL, `lastSeenAtMs` INTEGER, `isBlocked` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstName",
+            "columnName": "firstName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastName",
+            "columnName": "lastName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "photoUrl",
+            "columnName": "photoUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideOnlineStatus",
+            "columnName": "hideOnlineStatus",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideLastSeen",
+            "columnName": "hideLastSeen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOnline",
+            "columnName": "isOnline",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenAtMs",
+            "columnName": "lastSeenAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "isBlocked",
+            "columnName": "isBlocked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "conversations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`conversationId` TEXT NOT NULL, `peerUid` TEXT NOT NULL, `peerNameSnapshot` TEXT NOT NULL, `lastMessagePreview` TEXT NOT NULL, `lastMessageAtMs` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `peerIdentityChanged` INTEGER NOT NULL, `defaultExpiryMs` INTEGER NOT NULL, PRIMARY KEY(`conversationId`))",
+        "fields": [
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerUid",
+            "columnName": "peerUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerNameSnapshot",
+            "columnName": "peerNameSnapshot",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessagePreview",
+            "columnName": "lastMessagePreview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessageAtMs",
+            "columnName": "lastMessageAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unreadCount",
+            "columnName": "unreadCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerIdentityChanged",
+            "columnName": "peerIdentityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "defaultExpiryMs",
+            "columnName": "defaultExpiryMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "conversationId"
+          ]
+        }
+      },
+      {
+        "tableName": "messages",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderUid` TEXT NOT NULL, `recipientUid` TEXT NOT NULL, `bodyText` TEXT NOT NULL, `mediaType` TEXT, `localMediaPath` TEXT, `deliveryStatus` TEXT NOT NULL, `sentAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `signalMsgType` INTEGER NOT NULL, PRIMARY KEY(`messageId`))",
+        "fields": [
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderUid",
+            "columnName": "senderUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientUid",
+            "columnName": "recipientUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bodyText",
+            "columnName": "bodyText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mediaType",
+            "columnName": "mediaType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localMediaPath",
+            "columnName": "localMediaPath",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "deliveryStatus",
+            "columnName": "deliveryStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sentAtMs",
+            "columnName": "sentAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAtMs",
+            "columnName": "expiresAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isRead",
+            "columnName": "isRead",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signalMsgType",
+            "columnName": "signalMsgType",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_messages_conversationId_sentAtMs",
+            "unique": false,
+            "columnNames": [
+              "conversationId",
+              "sentAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_sentAtMs` ON `${TABLE_NAME}` (`conversationId`, `sentAtMs`)"
+          },
+          {
+            "name": "index_messages_expiresAtMs",
+            "unique": false,
+            "columnNames": [
+              "expiresAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_expiresAtMs` ON `${TABLE_NAME}` (`expiresAtMs`)"
+          }
+        ]
+      },
+      {
+        "tableName": "signal_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `registrationId` INTEGER NOT NULL, `identityKeyPairB64` TEXT NOT NULL, `identityKeyPubB64` TEXT NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `signedPreKeyRecordB64` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `kyberPreKeyRecordB64` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "registrationId",
+            "columnName": "registrationId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPairB64",
+            "columnName": "identityKeyPairB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPubB64",
+            "columnName": "identityKeyPubB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyRecordB64",
+            "columnName": "signedPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyRecordB64",
+            "columnName": "kyberPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_prekeys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `keyId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `isUploaded` INTEGER NOT NULL, PRIMARY KEY(`uid`, `keyVersion`, `keyId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyId",
+            "columnName": "keyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isUploaded",
+            "columnName": "isUploaded",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "keyVersion",
+            "keyId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_kyber_used_base_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `baseKeyB64` TEXT NOT NULL, `usedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `kyberPreKeyId`, `baseKeyB64`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseKeyB64",
+            "columnName": "baseKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "usedAtMs",
+            "columnName": "usedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "kyberPreKeyId",
+            "baseKeyB64"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_peer_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `identityKeyB64` TEXT NOT NULL, `identityChanged` INTEGER NOT NULL, `verified` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyB64",
+            "columnName": "identityKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityChanged",
+            "columnName": "identityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verified",
+            "columnName": "verified",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sender_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `distributionId` TEXT NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`, `distributionId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "distributionId",
+            "columnName": "distributionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId",
+            "distributionId"
+          ]
+        }
+      },
+      {
+        "tableName": "security_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`alertId` TEXT NOT NULL, `type` TEXT NOT NULL, `bindingSeq` INTEGER NOT NULL, `newDeviceId` TEXT NOT NULL, `newDeviceLabel` TEXT NOT NULL, `acknowledged` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`alertId`))",
+        "fields": [
+          {
+            "fieldPath": "alertId",
+            "columnName": "alertId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bindingSeq",
+            "columnName": "bindingSeq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceId",
+            "columnName": "newDeviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceLabel",
+            "columnName": "newDeviceLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "acknowledged",
+            "columnName": "acknowledged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "alertId"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_deletions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `phase` TEXT NOT NULL, `knownPeerUidsCsv` TEXT NOT NULL, `startedAtMs` INTEGER NOT NULL, `lastError` TEXT, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phase",
+            "columnName": "phase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "knownPeerUidsCsv",
+            "columnName": "knownPeerUidsCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtMs",
+            "columnName": "startedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_inbound",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageId` TEXT NOT NULL, `relayDocId` TEXT NOT NULL, `senderUid` TEXT NOT NULL, `recipientUid` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `signalMsgType` INTEGER NOT NULL, `bodyText` TEXT NOT NULL, `sentAtMs` INTEGER NOT NULL, `expiresAtEpochMs` INTEGER NOT NULL, `expiresInMs` INTEGER NOT NULL, `identityChanged` INTEGER NOT NULL, `keyVersion` INTEGER NOT NULL, `hasAttachment` INTEGER NOT NULL, `attachmentFileName` TEXT, `attachmentMimeType` TEXT, `attachmentSizeBytes` INTEGER NOT NULL, `attachmentAesKeyB64` TEXT, `attachmentChunkCount` INTEGER NOT NULL, `receivedAtMs` INTEGER NOT NULL, `attemptCount` INTEGER NOT NULL, `lastAttemptAtMs` INTEGER NOT NULL, PRIMARY KEY(`messageId`))",
+        "fields": [
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relayDocId",
+            "columnName": "relayDocId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderUid",
+            "columnName": "senderUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientUid",
+            "columnName": "recipientUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signalMsgType",
+            "columnName": "signalMsgType",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bodyText",
+            "columnName": "bodyText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sentAtMs",
+            "columnName": "sentAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAtEpochMs",
+            "columnName": "expiresAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresInMs",
+            "columnName": "expiresInMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityChanged",
+            "columnName": "identityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hasAttachment",
+            "columnName": "hasAttachment",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attachmentFileName",
+            "columnName": "attachmentFileName",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "attachmentMimeType",
+            "columnName": "attachmentMimeType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "attachmentSizeBytes",
+            "columnName": "attachmentSizeBytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attachmentAesKeyB64",
+            "columnName": "attachmentAesKeyB64",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "attachmentChunkCount",
+            "columnName": "attachmentChunkCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "receivedAtMs",
+            "columnName": "receivedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attemptCount",
+            "columnName": "attemptCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastAttemptAtMs",
+            "columnName": "lastAttemptAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pending_inbound_recipientUid_receivedAtMs",
+            "unique": false,
+            "columnNames": [
+              "recipientUid",
+              "receivedAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pending_inbound_recipientUid_receivedAtMs` ON `${TABLE_NAME}` (`recipientUid`, `receivedAtMs`)"
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4558946eeadd918bc40ed18f59017893')"
     ]
   }
 }
@@ -6312,6 +7128,29 @@ interface PendingDeletionDao {
   @Query("DELETE FROM pending_deletions WHERE uid = :uid")
   suspend fun deleteByUid(uid: String)
 }
+
+@Dao
+interface PendingInboundDao {
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertIfAbsent(item: PendingInboundEntity): Long
+
+  @Query("SELECT * FROM pending_inbound WHERE messageId = :messageId LIMIT 1")
+  suspend fun getById(messageId: String): PendingInboundEntity?
+
+  @Query("SELECT * FROM pending_inbound WHERE recipientUid = :recipientUid ORDER BY receivedAtMs ASC")
+  suspend fun getPendingForRecipient(recipientUid: String): List<PendingInboundEntity>
+
+  @Query(
+    "UPDATE pending_inbound SET attemptCount = :attemptCount, lastAttemptAtMs = :lastAttemptAtMs WHERE messageId = :messageId"
+  )
+  suspend fun recordAttempt(messageId: String, attemptCount: Int, lastAttemptAtMs: Long)
+
+  @Query("DELETE FROM pending_inbound WHERE messageId = :messageId")
+  suspend fun deleteById(messageId: String): Int
+
+  @Query("DELETE FROM pending_inbound")
+  suspend fun clearAll()
+}
 ```
 
 ## app/src/main/java/com/amka/ubayusuf/data/local/AmKaDatabase.kt
@@ -6342,8 +7181,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     SignalSenderKeyEntity::class,
     SecurityEventEntity::class,
     PendingDeletionEntity::class,
+    PendingInboundEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = true,
 )
 abstract class AmKaDatabase : RoomDatabase() {
@@ -6356,11 +7196,48 @@ abstract class AmKaDatabase : RoomDatabase() {
   abstract fun signalSenderKeyDao(): SignalSenderKeyDao
   abstract fun securityEventDao(): SecurityEventDao
   abstract fun pendingDeletionDao(): PendingDeletionDao
+  abstract fun pendingInboundDao(): PendingInboundDao
 }
 
 val MIGRATION_3_4 = object : Migration(3, 4) {
   override fun migrate(db: SupportSQLiteDatabase) {
     // Baseline no-op migration from v3 to v4 preserving all existing tables and rows.
+  }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS `pending_inbound` (
+        `messageId` TEXT NOT NULL,
+        `relayDocId` TEXT NOT NULL,
+        `senderUid` TEXT NOT NULL,
+        `recipientUid` TEXT NOT NULL,
+        `conversationId` TEXT NOT NULL,
+        `signalMsgType` INTEGER NOT NULL,
+        `bodyText` TEXT NOT NULL,
+        `sentAtMs` INTEGER NOT NULL,
+        `expiresAtEpochMs` INTEGER NOT NULL,
+        `expiresInMs` INTEGER NOT NULL,
+        `identityChanged` INTEGER NOT NULL,
+        `keyVersion` INTEGER NOT NULL,
+        `hasAttachment` INTEGER NOT NULL,
+        `attachmentFileName` TEXT,
+        `attachmentMimeType` TEXT,
+        `attachmentSizeBytes` INTEGER NOT NULL,
+        `attachmentAesKeyB64` TEXT,
+        `attachmentChunkCount` INTEGER NOT NULL,
+        `receivedAtMs` INTEGER NOT NULL,
+        `attemptCount` INTEGER NOT NULL,
+        `lastAttemptAtMs` INTEGER NOT NULL,
+        PRIMARY KEY(`messageId`)
+      )
+      """.trimIndent()
+    )
+    db.execSQL(
+      "CREATE INDEX IF NOT EXISTS `index_pending_inbound_recipientUid_receivedAtMs` ON `pending_inbound` (`recipientUid`, `receivedAtMs`)"
+    )
   }
 }
 
@@ -6411,7 +7288,7 @@ class AmKaDatabaseProvider(
         val built =
           Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
             .openHelperFactory(factory)
-            .addMigrations(MIGRATION_3_4)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             .build()
         // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
         built.openHelper.writableDatabase
@@ -6638,6 +7515,34 @@ data class PendingDeletionEntity(
   val startedAtMs: Long,
   val lastError: String? = null,
 )
+
+@Entity(
+  tableName = "pending_inbound",
+  indices = [Index(value = ["recipientUid", "receivedAtMs"])],
+)
+data class PendingInboundEntity(
+  @PrimaryKey val messageId: String,
+  val relayDocId: String,
+  val senderUid: String,
+  val recipientUid: String,
+  val conversationId: String,
+  val signalMsgType: Int,
+  val bodyText: String,
+  val sentAtMs: Long,
+  val expiresAtEpochMs: Long,
+  val expiresInMs: Long,
+  val identityChanged: Boolean,
+  val keyVersion: Int,
+  val hasAttachment: Boolean,
+  val attachmentFileName: String? = null,
+  val attachmentMimeType: String? = null,
+  val attachmentSizeBytes: Long = 0L,
+  val attachmentAesKeyB64: String? = null,
+  val attachmentChunkCount: Int = 0,
+  val receivedAtMs: Long,
+  val attemptCount: Int = 0,
+  val lastAttemptAtMs: Long = 0L,
+)
 ```
 
 ## app/src/main/java/com/amka/ubayusuf/data/messaging/ChatRelayRepository.kt
@@ -6646,6 +7551,7 @@ package com.amka.ubayusuf.data.messaging
 
 import android.util.Base64
 import android.util.Log
+import androidx.room.withTransaction
 import com.amka.ubayusuf.core.crypto.AttachmentCodec
 import com.amka.ubayusuf.core.crypto.PeerPreKeyMaterial
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
@@ -6657,9 +7563,11 @@ import com.amka.ubayusuf.core.firebase.AmKaResult
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.OperationType
 import com.amka.ubayusuf.core.firebase.handleFirestoreError
+import com.amka.ubayusuf.data.local.AmKaDatabase
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.local.MessageEntity
+import com.amka.ubayusuf.data.local.PendingInboundEntity
 import com.amka.ubayusuf.data.local.SignalPreKeyEntity
 import com.amka.ubayusuf.data.remote.DeliveryAckDoc
 import com.amka.ubayusuf.data.remote.KeyBundleDoc
@@ -7292,7 +8200,6 @@ class ChatRelayRepository(
   private val cryptoMutex = Mutex()
   private val storesByUid = ConcurrentHashMap<String, SqlCipherSignalProtocolStore>()
   private val inFlightInboundIds = ConcurrentHashMap.newKeySet<String>()
-  private val decryptedAttachmentPendingByMsgId = ConcurrentHashMap<String, com.amka.ubayusuf.core.crypto.DecryptedWirePayload>()
   private val _missingLocalIdentityUid = MutableStateFlow<String?>(null)
   val missingLocalIdentityUid: StateFlow<String?> = _missingLocalIdentityUid.asStateFlow()
   private var syncUid: String? = null
@@ -7767,11 +8674,44 @@ class ChatRelayRepository(
       }
 
     childScope.launch {
+      retryPendingInboundItems(uid, respectBackoff = false)
       while (true) {
         runCatching {
           databaseProvider.getDatabaseForUser(uid).messageDao().deleteExpired(System.currentTimeMillis())
         }
-        delay(60_000L)
+        delay(PENDING_RETRY_POLL_INTERVAL_MS)
+        retryPendingInboundItems(uid, respectBackoff = true)
+      }
+    }
+  }
+
+  suspend fun retryPendingInboundNow(uid: String) {
+    retryPendingInboundItems(uid, respectBackoff = false)
+  }
+
+  private suspend fun retryPendingInboundItems(
+    uid: String,
+    respectBackoff: Boolean,
+  ) {
+    if (!remotePort.isAvailable) return
+    val localDb = runCatching { databaseProvider.getDatabaseForUser(uid) }.getOrNull() ?: return
+    val pendingList =
+      runCatching { localDb.pendingInboundDao().getPendingForRecipient(uid) }
+        .getOrDefault(emptyList())
+    val nowMs = System.currentTimeMillis()
+    for (pending in pendingList) {
+      if (respectBackoff) {
+        if (pending.attemptCount >= MAX_AUTOMATIC_RETRY_ATTEMPTS) continue
+        if (pending.attemptCount > 0 && pending.lastAttemptAtMs > 0L) {
+          val backoffMs = retryBackoffMsForAttempt(pending.attemptCount)
+          if (nowMs - pending.lastAttemptAtMs < backoffMs) continue
+        }
+      }
+      if (!inFlightInboundIds.add(pending.messageId)) continue
+      try {
+        finalizePendingInboundItem(selfUid = uid, localDb = localDb, pending = pending)
+      } finally {
+        inFlightInboundIds.remove(pending.messageId)
       }
     }
   }
@@ -7793,144 +8733,271 @@ class ChatRelayRepository(
 
       // Idempotency guard if duplicate snapshot arrives after local persistence when relay delete was interrupted.
       if (localDb.messageDao().getMessage(messageId) != null) {
+        localDb.pendingInboundDao().deleteById(messageId)
         runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-        decryptedAttachmentPendingByMsgId.remove(messageId)
         return
       }
 
-      val decrypted =
-        decryptedAttachmentPendingByMsgId[messageId]
-          ?: try {
-            cryptoMutex.withLock {
-              val store =
-                getOrOpenStoreLocked(selfUid)
-                  ?: run {
-                    _missingLocalIdentityUid.value = selfUid
-                    return
-                  }
-              val outcome =
-                signalEngine.decryptEnvelope(
-                  store = store,
-                  senderUid = senderUid,
-                  signalMsgType = item.signalMsgType,
-                  ciphertext = item.ciphertext,
-                )
-              replenishPreKeysIfLowLocked(selfUid, store)
-              outcome
-            }
-          } catch (_: DuplicateMessageException) {
+      // If already decrypted and staged in encrypted Room, complete delivery without re-decrypting.
+      val alreadyPending = localDb.pendingInboundDao().getById(messageId)
+      if (alreadyPending != null) {
+        finalizePendingInboundItem(
+          selfUid = selfUid,
+          localDb = localDb,
+          pending = alreadyPending,
+          relayDocIdOverride = item.docId,
+        )
+        return
+      }
+
+      val stagedPending: PendingInboundEntity? =
+        cryptoMutex.withLock {
+          // Re-check inside crypto lock before consuming ratchet state.
+          localDb.pendingInboundDao().getById(messageId)?.let { return@withLock it }
+          if (localDb.messageDao().getMessage(messageId) != null) {
             runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-            return
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
-            return
+            return@withLock null
           }
 
-      val env = decrypted.envelope
-      if (env.senderUid != senderUid) {
-        Log.w("AmKaRelay", "Rejected envelope sender mismatch: ${env.senderUid} != $senderUid")
-        return
-      }
+          val store =
+            getOrOpenStoreLocked(selfUid)
+              ?: run {
+                _missingLocalIdentityUid.value = selfUid
+                return@withLock null
+              }
 
-      var mediaType: String? = null
-      var localMediaPath: String? = null
-      val attachmentMeta = env.attachment
-      if (attachmentMeta != null) {
-        if (attachmentMeta.chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE || item.chunkCount != attachmentMeta.chunkCount) {
-          Log.w("AmKaRelay", "Rejected invalid chunkCount=${item.chunkCount} vs envelope=${attachmentMeta.chunkCount}")
-          return
+          val decrypted =
+            try {
+              signalEngine.decryptEnvelope(
+                store = store,
+                senderUid = senderUid,
+                signalMsgType = item.signalMsgType,
+                ciphertext = item.ciphertext,
+              )
+            } catch (_: DuplicateMessageException) {
+              val pendingOnDup = localDb.pendingInboundDao().getById(messageId)
+              if (pendingOnDup != null) {
+                return@withLock pendingOnDup
+              }
+              // Only delete relay doc if pending_inbound has nothing awaiting completion.
+              runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
+              return@withLock null
+            } catch (e: Exception) {
+              Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
+              return@withLock null
+            }
+
+          val env = decrypted.envelope
+          if (env.senderUid != senderUid) {
+            Log.w("AmKaRelay", "Rejected envelope sender mismatch: ${env.senderUid} != $senderUid")
+            return@withLock null
+          }
+
+          val attachmentMeta = env.attachment
+          if (attachmentMeta != null) {
+            if (
+              attachmentMeta.chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE ||
+                item.chunkCount != attachmentMeta.chunkCount ||
+                attachmentMeta.aesKeyB64.isBlank() ||
+                attachmentMeta.fileName.isBlank()
+            ) {
+              Log.w(
+                "AmKaRelay",
+                "Rejected invalid attachment metadata for $messageId: chunkCount=${item.chunkCount}"
+              )
+              return@withLock null
+            }
+          }
+
+          val nowMs = System.currentTimeMillis()
+          val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
+          val pending =
+            PendingInboundEntity(
+              messageId = messageId,
+              relayDocId = item.docId,
+              senderUid = senderUid,
+              recipientUid = selfUid,
+              conversationId = conversationId,
+              signalMsgType = item.signalMsgType,
+              bodyText = env.text,
+              sentAtMs = env.sentAtMs,
+              expiresAtEpochMs = item.expiresAtEpochMs,
+              expiresInMs = env.expiresInMs,
+              identityChanged = decrypted.identityChanged,
+              keyVersion = env.keyVersion,
+              hasAttachment = attachmentMeta != null,
+              attachmentFileName = attachmentMeta?.fileName,
+              attachmentMimeType = attachmentMeta?.mimeType?.ifBlank { "application/octet-stream" },
+              attachmentSizeBytes = attachmentMeta?.fileSizeBytes ?: 0L,
+              attachmentAesKeyB64 = attachmentMeta?.aesKeyB64,
+              attachmentChunkCount = attachmentMeta?.chunkCount ?: 0,
+              receivedAtMs = nowMs,
+              attemptCount = 0,
+              lastAttemptAtMs = 0L,
+            )
+
+          // Persist decrypted payload atomically into SQLCipher Room before any chunk download or prekey network I/O.
+          localDb.pendingInboundDao().insertIfAbsent(pending)
+          runCatching { replenishPreKeysIfLowLocked(selfUid, store) }
+          localDb.pendingInboundDao().getById(messageId) ?: pending
         }
-        // Cache Signal-decrypted metadata in memory in case chunk download needs retry.
-        decryptedAttachmentPendingByMsgId[messageId] = decrypted
-        val chunks =
-          try {
-            remotePort.downloadRelayChunks(selfUid, item.docId, attachmentMeta.chunkCount)
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed downloading chunks for $messageId: ${e.message}")
-            return
-          }
-        val plainAttachmentBytes =
-          try {
-            AttachmentCodec.reassembleAndDecrypt(chunks, attachmentMeta.aesKeyB64)
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed decrypting attachment $messageId: ${e.message}")
-            decryptedAttachmentPendingByMsgId.remove(messageId)
-            return
-          }
-        if (plainAttachmentBytes.size.toLong() > AttachmentCodec.MAX_ATTACHMENT_BYTES) {
-          Log.w("AmKaRelay", "Rejected oversized attachment $messageId: ${plainAttachmentBytes.size}")
-          decryptedAttachmentPendingByMsgId.remove(messageId)
-          return
-        }
-        mediaType = attachmentMeta.mimeType.ifBlank { "application/octet-stream" }
-        localMediaPath =
-          attachmentStorage?.saveAttachmentBytes(
-            uid = selfUid,
-            messageId = messageId,
-            fileName = attachmentMeta.fileName,
-            bytes = plainAttachmentBytes,
-          )
-      }
 
-      val nowMs = System.currentTimeMillis()
-      val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
-      val existingConv = localDb.conversationDao().getConversation(conversationId)
-      val peerName =
-        existingConv?.peerNameSnapshot?.ifBlank { null }
-          ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == senderUid }
-            ?.let { "${it.firstName} ${it.lastName}".trim() }
-          ?: senderUid
-
-      val expiresAtMs =
-        if (item.expiresAtEpochMs > nowMs) item.expiresAtEpochMs
-        else nowMs + env.expiresInMs.coerceIn(ConversationEntity.MIN_SPARK_RELAY_MS, ConversationEntity.MAX_SPARK_RELAY_MS)
-
-      localDb.messageDao().upsert(
-        MessageEntity(
-          messageId = messageId,
-          conversationId = conversationId,
-          senderUid = senderUid,
-          recipientUid = selfUid,
-          bodyText = env.text,
-          mediaType = mediaType,
-          localMediaPath = localMediaPath,
-          deliveryStatus = MessageEntity.STATUS_DELIVERED,
-          sentAtMs = env.sentAtMs,
-          expiresAtMs = expiresAtMs,
-          isRead = false,
-          signalMsgType = item.signalMsgType,
+      if (stagedPending != null) {
+        finalizePendingInboundItem(
+          selfUid = selfUid,
+          localDb = localDb,
+          pending = stagedPending,
+          relayDocIdOverride = item.docId,
         )
-      )
-      decryptedAttachmentPendingByMsgId.remove(messageId)
-
-      val previewText =
-        env.text.ifBlank {
-          attachmentMeta?.let { attachmentPreviewText(it.fileName, it.mimeType) } ?: env.text
-        }
-      val unread = (existingConv?.unreadCount ?: 0) + 1
-      localDb.conversationDao().upsert(
-        ConversationEntity(
-          conversationId = conversationId,
-          peerUid = senderUid,
-          peerNameSnapshot = peerName,
-          lastMessagePreview = previewText.take(80),
-          lastMessageAtMs = env.sentAtMs,
-          unreadCount = unread,
-          peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || decrypted.identityChanged,
-          defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
-        )
-      )
-
-      emitDeliveryAck(
-        senderUid = senderUid,
-        fromUid = selfUid,
-        messageId = messageId,
-        ackType = DeliveryAckDoc.ACK_DELIVERED,
-      )
-      runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
+      }
     } finally {
       inFlightInboundIds.remove(messageId)
     }
+  }
+
+  private suspend fun finalizePendingInboundItem(
+    selfUid: String,
+    localDb: AmKaDatabase,
+    pending: PendingInboundEntity,
+    relayDocIdOverride: String? = null,
+  ): Boolean {
+    val messageId = pending.messageId
+    val relayDocId = relayDocIdOverride ?: pending.relayDocId
+
+    if (localDb.messageDao().getMessage(messageId) != null) {
+      localDb.pendingInboundDao().deleteById(messageId)
+      runCatching { remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount) }
+      return true
+    }
+
+    var mediaType: String? = null
+    var localMediaPath: String? = null
+    if (pending.hasAttachment) {
+      val chunkCount = pending.attachmentChunkCount
+      val aesKeyB64 = pending.attachmentAesKeyB64
+      val fileName = pending.attachmentFileName
+      val safeMime =
+        pending.attachmentMimeType?.ifBlank { "application/octet-stream" } ?: "application/octet-stream"
+
+      if (chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE || aesKeyB64.isNullOrBlank() || fileName.isNullOrBlank()) {
+        Log.w("AmKaRelay", "Discarded malformed pending inbound attachment $messageId")
+        localDb.pendingInboundDao().deleteById(messageId)
+        return false
+      }
+
+      val plainAttachmentBytes =
+        try {
+          val chunks = remotePort.downloadRelayChunks(selfUid, relayDocId, chunkCount)
+          if (chunks.size != chunkCount) {
+            throw IllegalStateException("Incomplete chunk download for $messageId")
+          }
+          AttachmentCodec.reassembleAndDecrypt(chunks, aesKeyB64)
+        } catch (_: Exception) {
+          Log.w("AmKaRelay", "Deferred attachment download/decrypt for pending message $messageId")
+          localDb.pendingInboundDao().recordAttempt(
+            messageId = messageId,
+            attemptCount = pending.attemptCount + 1,
+            lastAttemptAtMs = System.currentTimeMillis(),
+          )
+          return false
+        }
+
+      if (plainAttachmentBytes.size.toLong() > AttachmentCodec.MAX_ATTACHMENT_BYTES) {
+        Log.w("AmKaRelay", "Rejected oversized pending attachment $messageId: ${plainAttachmentBytes.size}")
+        localDb.pendingInboundDao().deleteById(messageId)
+        return false
+      }
+
+      mediaType = safeMime
+      localMediaPath =
+        try {
+          attachmentStorage?.saveAttachmentBytes(
+            uid = selfUid,
+            messageId = messageId,
+            fileName = fileName,
+            bytes = plainAttachmentBytes,
+          )
+        } catch (_: Exception) {
+          Log.w("AmKaRelay", "Deferred local attachment save for pending message $messageId")
+          localDb.pendingInboundDao().recordAttempt(
+            messageId = messageId,
+            attemptCount = pending.attemptCount + 1,
+            lastAttemptAtMs = System.currentTimeMillis(),
+          )
+          return false
+        }
+    }
+
+    val nowMs = System.currentTimeMillis()
+    val conversationId = pending.conversationId
+    val expiresAtMs =
+      if (pending.expiresAtEpochMs > nowMs) pending.expiresAtEpochMs
+      else nowMs + pending.expiresInMs.coerceIn(ConversationEntity.MIN_SPARK_RELAY_MS, ConversationEntity.MAX_SPARK_RELAY_MS)
+    val previewText =
+      pending.bodyText.ifBlank {
+        if (pending.hasAttachment) {
+          attachmentPreviewText(
+            fileName = pending.attachmentFileName.orEmpty(),
+            mimeType = mediaType ?: "application/octet-stream",
+          )
+        } else {
+          pending.bodyText
+        }
+      }
+
+    localDb.withTransaction {
+      if (localDb.messageDao().getMessage(messageId) == null) {
+        val existingConv = localDb.conversationDao().getConversation(conversationId)
+        val peerName =
+          existingConv?.peerNameSnapshot?.ifBlank { null }
+            ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == pending.senderUid }
+              ?.let { "${it.firstName} ${it.lastName}".trim() }
+            ?: pending.senderUid
+
+        localDb.messageDao().upsert(
+          MessageEntity(
+            messageId = messageId,
+            conversationId = conversationId,
+            senderUid = pending.senderUid,
+            recipientUid = selfUid,
+            bodyText = pending.bodyText,
+            mediaType = mediaType,
+            localMediaPath = localMediaPath,
+            deliveryStatus = MessageEntity.STATUS_DELIVERED,
+            sentAtMs = pending.sentAtMs,
+            expiresAtMs = expiresAtMs,
+            isRead = false,
+            signalMsgType = pending.signalMsgType,
+          )
+        )
+
+        val unread = (existingConv?.unreadCount ?: 0) + 1
+        localDb.conversationDao().upsert(
+          ConversationEntity(
+            conversationId = conversationId,
+            peerUid = pending.senderUid,
+            peerNameSnapshot = peerName,
+            lastMessagePreview = previewText.take(80),
+            lastMessageAtMs = pending.sentAtMs,
+            unreadCount = unread,
+            peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || pending.identityChanged,
+            defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
+          )
+        )
+      }
+      localDb.pendingInboundDao().deleteById(messageId)
+    }
+
+    emitDeliveryAck(
+      senderUid = pending.senderUid,
+      fromUid = selfUid,
+      messageId = messageId,
+      ackType = DeliveryAckDoc.ACK_DELIVERED,
+    )
+    runCatching {
+      remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount)
+    }
+    return true
   }
 
   suspend fun processInboundAcks(
@@ -7968,7 +9035,6 @@ class ChatRelayRepository(
     syncUid = null
     storesByUid.clear()
     inFlightInboundIds.clear()
-    decryptedAttachmentPendingByMsgId.clear()
   }
 
   private suspend fun replenishPreKeysIfLowLocked(
@@ -8050,6 +9116,16 @@ class ChatRelayRepository(
   companion object {
     private const val OTK_REPLENISH_THRESHOLD = 4
     private const val TYPING_INDICATOR_AUTO_CLEAR_MS = 12_000L
+    private const val PENDING_RETRY_POLL_INTERVAL_MS = 10_000L
+    private const val BASE_RETRY_BACKOFF_MS = 2_000L
+    private const val MAX_RETRY_BACKOFF_MS = 60_000L
+    private const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 12
+
+    internal fun retryBackoffMsForAttempt(attemptCount: Int): Long {
+      if (attemptCount <= 0) return 0L
+      val exponent = (attemptCount - 1).coerceAtMost(5)
+      return minOf(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS shl exponent)
+    }
   }
 }
 ```
@@ -16956,6 +18032,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -17046,6 +18123,63 @@ class AmKaDatabaseMigrationTest {
     }
   }
 
+  private fun seedV4Database(dbName: String) {
+    helper.createDatabase(dbName, 4).apply {
+      execSQL(
+        """
+        INSERT INTO signal_identities (
+          uid, deviceId, keyVersion, registrationId, identityKeyPairB64, identityKeyPubB64,
+          signedPreKeyId, signedPreKeyRecordB64, kyberPreKeyId, kyberPreKeyRecordB64, createdAtMs
+        ) VALUES (
+          'uid_alice', 'dev_alice_1', 2, 4242, 'idPairB64==', 'idPubB64==',
+          7, 'spkRecB64==', 99, 'kyberRecB64==', 1700000001000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_prekeys (uid, keyVersion, keyId, recordB64, isUploaded)
+        VALUES ('uid_alice', 2, 101, 'otkRec101==', 1)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_sessions (uid, remoteName, deviceId, recordB64, updatedAtMs)
+        VALUES ('uid_alice', 'uid_bob', 1, 'sessionRecB64==', 1700000002000)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO conversations (
+          conversationId, peerUid, peerNameSnapshot, lastMessagePreview,
+          lastMessageAtMs, unreadCount, peerIdentityChanged, defaultExpiryMs
+        ) VALUES (
+          'uid_alice_uid_bob', 'uid_bob', 'Bob Karim', 'Salam alaikum',
+          1700000003000, 1, 0, 604800000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO messages (
+          messageId, conversationId, senderUid, recipientUid, bodyText,
+          mediaType, localMediaPath, deliveryStatus, sentAtMs, expiresAtMs, isRead, signalMsgType
+        ) VALUES (
+          'msg_1', 'uid_alice_uid_bob', 'uid_bob', 'uid_alice', 'Salam alaikum',
+          'image/jpeg', '/data/vault/img_1.jpg', 'delivered', 1700000003000, 1700604803000, 0, 3
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO pending_deletions (uid, phase, knownPeerUidsCsv, startedAtMs, lastError)
+        VALUES ('uid_alice', 'TOMBSTONE_PENDING', 'uid_bob,uid_carol', 1700000004000, 'network timeout')
+        """.trimIndent()
+      )
+      close()
+    }
+  }
+
   @Test
   fun `migrate 3 to 4 validates schema and preserves all key tables and rows`() = runTest {
     val dbName = "migration_test_3_4.db"
@@ -17058,7 +18192,7 @@ class AmKaDatabaseMigrationTest {
 
     val migratedDb =
       Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
-        .addMigrations(MIGRATION_3_4)
+        .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
         .allowMainThreadQueries()
         .build()
 
@@ -17104,7 +18238,72 @@ class AmKaDatabaseMigrationTest {
   }
 
   @Test
-  fun `AmKaDatabaseProvider opens existing v3 vault at v4 via MIGRATION_3_4 without data loss`() =
+  fun `migrate 4 to 5 validates schema creates pending_inbound and preserves existing rows`() =
+    runTest {
+      val dbName = "migration_test_4_5.db"
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      context.deleteDatabase(dbName)
+
+      seedV4Database(dbName)
+
+      helper.runMigrationsAndValidate(dbName, 5, true, MIGRATION_4_5).close()
+
+      val migratedDb =
+        Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
+          .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+          .allowMainThreadQueries()
+          .build()
+
+      try {
+        assertEquals(5, migratedDb.openHelper.readableDatabase.version)
+        assertNotNull(migratedDb.signalKeyDao().getIdentity("uid_alice"))
+        assertEquals(1, migratedDb.messageDao().observeMessages("uid_alice_uid_bob").first().size)
+        assertNotNull(migratedDb.pendingDeletionDao().getByUid("uid_alice"))
+
+        // Verify pending_inbound supports insert, lookup, attempt tracking, and delete
+        val pending =
+          PendingInboundEntity(
+            messageId = "pending_1",
+            relayDocId = "pending_1",
+            senderUid = "uid_bob",
+            recipientUid = "uid_alice",
+            conversationId = "uid_alice_uid_bob",
+            signalMsgType = 3,
+            bodyText = "Photo caption",
+            sentAtMs = 1700000005000L,
+            expiresAtEpochMs = 1700604805000L,
+            expiresInMs = 604800000L,
+            identityChanged = false,
+            keyVersion = 2,
+            hasAttachment = true,
+            attachmentFileName = "pic.jpg",
+            attachmentMimeType = "image/jpeg",
+            attachmentSizeBytes = 1024L,
+            attachmentAesKeyB64 = "aesKeyStub==",
+            attachmentChunkCount = 2,
+            receivedAtMs = 1700000005100L,
+            attemptCount = 0,
+            lastAttemptAtMs = 0L,
+          )
+        migratedDb.pendingInboundDao().insertIfAbsent(pending)
+        migratedDb.pendingInboundDao().recordAttempt("pending_1", attemptCount = 2, lastAttemptAtMs = 1700000006000L)
+
+        val stored = migratedDb.pendingInboundDao().getById("pending_1")
+        assertNotNull(stored)
+        assertEquals("pic.jpg", stored?.attachmentFileName)
+        assertEquals(2, stored?.attemptCount)
+        assertEquals(1700000006000L, stored?.lastAttemptAtMs)
+
+        migratedDb.pendingInboundDao().deleteById("pending_1")
+        assertNull(migratedDb.pendingInboundDao().getById("pending_1"))
+      } finally {
+        migratedDb.close()
+        context.deleteDatabase(dbName)
+      }
+    }
+
+  @Test
+  fun `AmKaDatabaseProvider opens existing v3 vault at v5 via MIGRATION_3_4 and MIGRATION_4_5 without data loss`() =
     runTest {
       val context = ApplicationProvider.getApplicationContext<Context>()
       val uid = "uid_alice"
@@ -17131,11 +18330,12 @@ class AmKaDatabaseMigrationTest {
 
       try {
         val db = provider.getDatabaseForUser(uid)
-        assertEquals(4, db.openHelper.readableDatabase.version)
+        assertEquals(5, db.openHelper.readableDatabase.version)
         assertNotNull(db.signalKeyDao().getIdentity(uid))
         assertEquals(1, db.signalSessionDao().getAllSessions(uid).size)
         assertEquals(1, db.messageDao().observeMessages("uid_alice_uid_bob").first().size)
         assertNotNull(db.pendingDeletionDao().getByUid(uid))
+        assertTrue(db.pendingInboundDao().getPendingForRecipient(uid).isEmpty())
       } finally {
         provider.closeAndWipe(uid)
         tmpDir.deleteRecursively()
@@ -17159,8 +18359,11 @@ class AmKaDatabaseMigrationTest {
       val error = assertThrows(IllegalStateException::class.java) {
         unmigratedDb.openHelper.writableDatabase
       }
-      assertTrue(error.message.orEmpty().contains("Migration didn't properly handle") ||
-        error.message.orEmpty().contains("A migration from 3 to 4 was required but not found"))
+      val msg = error.message.orEmpty()
+      assertTrue(
+        msg.contains("Migration didn't properly handle") ||
+          msg.contains("was required but not found")
+      )
     } finally {
       runCatching { unmigratedDb.close() }
       context.deleteDatabase(dbName)
@@ -17406,6 +18609,7 @@ class ChatRelayEndToEndTest {
     var failNextUpload = false
     var failNextRelayDelete = false
     var failNextAckDelete = false
+    var remainingChunkDownloadFailures = 0
     var deleteRelayAttempts = 0
     var deleteAckAttempts = 0
 
@@ -17494,6 +18698,10 @@ class ChatRelayEndToEndTest {
           docId: String,
           chunkCount: Int,
         ): List<ByteArray> {
+          if (remainingChunkDownloadFailures > 0) {
+            remainingChunkDownloadFailures--
+            throw IOException("Simulated chunk download failure")
+          }
           val msgChunks = chunkBoxes[recipientUid]?.get(docId) ?: error("Missing chunk map for $docId")
           return (0 until chunkCount).map { idx ->
             msgChunks[idx] ?: error("Missing chunk #$idx for $docId")
@@ -17923,6 +19131,281 @@ class ChatRelayEndToEndTest {
         assertTrue(savedFile.exists())
         assertEquals("secret_blueprint.pdf", savedFile.name)
         assertTrue(savedFile.readBytes().contentEquals(rawDocumentBytes))
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `failed chunk download persists pending_inbound across stopSync and repo restart then recovers without data loss`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_attach_b01_recovery").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_b01.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_b01"
+      val bobUid = "bob_b01"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_b01", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_b01", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_b01", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_b01", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val rawDocumentBytes = ByteArray(1_350_000) { idx -> ((idx * 17 + 9) and 0xFF).toByte() }
+        val res =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_b01",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "recovered_blueprint.pdf",
+            mimeType = "application/pdf",
+            rawBytes = rawDocumentBytes,
+            captionText = "Must survive crash",
+          )
+        assertTrue(res is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+
+        // 1. Signal decrypt succeeds (ratchet advances), but chunk download fails twice.
+        relay.remainingChunkDownloadFailures = 2
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+
+        // Verify relay doc & chunks were NOT deleted, message isn't committed yet, and pending_inbound is durably saved.
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(3, relay.chunkBoxes[bobUid]?.get(relayItem.messageId)?.size)
+        assertEquals(0, relay.deleteRelayAttempts)
+        assertTrue(bobRepo.observeMessages(bobUid, convId).first().isEmpty())
+        val stagedAfterFirstFail =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId)
+        assertNotNull(stagedAfterFirstFail)
+        assertTrue(stagedAfterFirstFail!!.hasAttachment)
+        assertEquals("recovered_blueprint.pdf", stagedAfterFirstFail.attachmentFileName)
+        assertEquals(1, stagedAfterFirstFail.attemptCount)
+
+        // 2. Simulate full stopSync() + process/repository restart (and DB session close/reopen).
+        bobRepo.stopSync()
+        bobDbProvider.closeSession()
+        val bobRepoAfterRestart =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        // Re-deliver same relay doc while download still fails once: must NOT re-decrypt or delete relay doc.
+        bobRepoAfterRestart.processInboundRelayItem(bobUid, relayItem)
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(0, relay.deleteRelayAttempts)
+        val stagedAfterSecondFail =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId)
+        assertEquals(2, stagedAfterSecondFail?.attemptCount)
+
+        // 3. Recovery retry runs with network restored -> downloads chunks, decrypts, commits message, clears pending_inbound, then deletes relay doc.
+        assertEquals(0, relay.remainingChunkDownloadFailures)
+        bobRepoAfterRestart.retryPendingInboundNow(bobUid)
+
+        val remainingPending =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getPendingForRecipient(bobUid)
+        assertTrue("pending_inbound must be cleared after successful delivery", remainingPending.isEmpty())
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+        assertTrue(relay.chunkBoxes[bobUid]?.get(relayItem.messageId).isNullOrEmpty())
+        assertEquals(1, relay.deleteRelayAttempts)
+
+        val bobMsgs = bobRepoAfterRestart.observeMessages(bobUid, convId).first()
+        assertEquals(1, bobMsgs.size)
+        val bobMsg = bobMsgs.single()
+        assertEquals("Must survive crash", bobMsg.bodyText)
+        assertEquals("application/pdf", bobMsg.mediaType)
+        val savedFile = File(bobMsg.localMediaPath!!)
+        assertTrue(savedFile.exists())
+        assertTrue(savedFile.readBytes().contentEquals(rawDocumentBytes))
+
+        val aliceAcks = relay.pendingAcksFor(aliceUid)
+        assertEquals(1, aliceAcks.size)
+        assertEquals("delivered", aliceAcks.single().ackType)
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `startSyncForUser automatically recovers pending_inbound attachments on app reconnect`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_attach_b01_sync").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_b01_sync.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_sync"
+      val bobUid = "bob_sync"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_sync", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_sync", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_sync", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_sync", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val payload = ByteArray(700_000) { idx -> (idx and 0xFF).toByte() }
+        val sendRes =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_sync",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "sync_doc.bin",
+            mimeType = "application/octet-stream",
+            rawBytes = payload,
+          )
+        assertTrue(sendRes is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        relay.remainingChunkDownloadFailures = 1
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+        assertNotNull(bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId))
+        bobRepo.stopSync()
+
+        // Network returns; startSyncForUser on restarted repo should automatically drain pending_inbound.
+        val bobRepoRestarted =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        bobRepoRestarted.startSyncForUser(bobUid, scope)
+
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val deadline = System.currentTimeMillis() + 5_000L
+          while (
+            System.currentTimeMillis() < deadline &&
+              bobRepoRestarted.observeMessages(bobUid, convId).first().isEmpty()
+          ) {
+            kotlinx.coroutines.delay(25L)
+          }
+        }
+        bobRepoRestarted.stopSync()
+
+        val msgs = bobRepoRestarted.observeMessages(bobUid, convId).first()
+        assertEquals(1, msgs.size)
+        val saved = File(msgs.single().localMediaPath!!)
+        assertTrue(saved.exists() && saved.readBytes().contentEquals(payload))
+        assertTrue(bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getPendingForRecipient(bobUid).isEmpty())
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `DuplicateMessageException redelivery with pre-staged pending_inbound never deletes relay doc`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_dup_b01").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_dup_b01.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_dup_b01"
+      val bobUid = "bob_dup_b01"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_dup", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_dup", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_dup", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_dup", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val payload = ByteArray(128_000) { idx -> ((idx * 3) and 0xFF).toByte() }
+        val res =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_dup",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "contract.pdf",
+            mimeType = "application/pdf",
+            rawBytes = payload,
+          )
+        assertTrue(res is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        relay.remainingChunkDownloadFailures = 1
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+
+        // Confirm pending_inbound exists and relay doc still intact after first download failure.
+        val bobDb = bobDbProvider.getDatabaseForUser(bobUid)
+        assertNotNull(bobDb.pendingInboundDao().getById(relayItem.messageId))
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(0, relay.deleteRelayAttempts)
+
+        // Second delivery of exact same relayItem must succeed via pending_inbound without DuplicateMessageException loss.
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+        val delivered = bobRepo.observeMessages(bobUid, convId).first().single()
+        assertTrue(File(delivered.localMediaPath!!).readBytes().contentEquals(payload))
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+
+        // Verify bounded exponential backoff schedule
+        assertEquals(2_000L, ChatRelayRepository.retryBackoffMsForAttempt(1))
+        assertEquals(4_000L, ChatRelayRepository.retryBackoffMsForAttempt(2))
+        assertEquals(60_000L, ChatRelayRepository.retryBackoffMsForAttempt(10))
 
         aliceDbProvider.closeAndWipe(aliceUid)
         bobDbProvider.closeAndWipe(bobUid)
