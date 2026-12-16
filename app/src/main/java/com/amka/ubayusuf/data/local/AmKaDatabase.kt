@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.amka.ubayusuf.core.preferences.vaultScopeForUid
 import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
@@ -23,8 +25,8 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     SecurityEventEntity::class,
     PendingDeletionEntity::class,
   ],
-  version = 3,
-  exportSchema = false,
+  version = 4,
+  exportSchema = true,
 )
 abstract class AmKaDatabase : RoomDatabase() {
   abstract fun memberDao(): MemberDao
@@ -36,6 +38,12 @@ abstract class AmKaDatabase : RoomDatabase() {
   abstract fun signalSenderKeyDao(): SignalSenderKeyDao
   abstract fun securityEventDao(): SecurityEventDao
   abstract fun pendingDeletionDao(): PendingDeletionDao
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    // Baseline no-op migration from v3 to v4 preserving all existing tables and rows.
+  }
 }
 
 /**
@@ -85,7 +93,7 @@ class AmKaDatabaseProvider(
         val built =
           Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
             .openHelperFactory(factory)
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(MIGRATION_3_4)
             .build()
         // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
         built.openHelper.writableDatabase
