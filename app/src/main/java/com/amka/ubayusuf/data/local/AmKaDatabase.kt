@@ -24,8 +24,9 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     SignalSenderKeyEntity::class,
     SecurityEventEntity::class,
     PendingDeletionEntity::class,
+    PendingInboundEntity::class,
   ],
-  version = 4,
+  version = 5,
   exportSchema = true,
 )
 abstract class AmKaDatabase : RoomDatabase() {
@@ -38,11 +39,48 @@ abstract class AmKaDatabase : RoomDatabase() {
   abstract fun signalSenderKeyDao(): SignalSenderKeyDao
   abstract fun securityEventDao(): SecurityEventDao
   abstract fun pendingDeletionDao(): PendingDeletionDao
+  abstract fun pendingInboundDao(): PendingInboundDao
 }
 
 val MIGRATION_3_4 = object : Migration(3, 4) {
   override fun migrate(db: SupportSQLiteDatabase) {
     // Baseline no-op migration from v3 to v4 preserving all existing tables and rows.
+  }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.execSQL(
+      """
+      CREATE TABLE IF NOT EXISTS `pending_inbound` (
+        `messageId` TEXT NOT NULL,
+        `relayDocId` TEXT NOT NULL,
+        `senderUid` TEXT NOT NULL,
+        `recipientUid` TEXT NOT NULL,
+        `conversationId` TEXT NOT NULL,
+        `signalMsgType` INTEGER NOT NULL,
+        `bodyText` TEXT NOT NULL,
+        `sentAtMs` INTEGER NOT NULL,
+        `expiresAtEpochMs` INTEGER NOT NULL,
+        `expiresInMs` INTEGER NOT NULL,
+        `identityChanged` INTEGER NOT NULL,
+        `keyVersion` INTEGER NOT NULL,
+        `hasAttachment` INTEGER NOT NULL,
+        `attachmentFileName` TEXT,
+        `attachmentMimeType` TEXT,
+        `attachmentSizeBytes` INTEGER NOT NULL,
+        `attachmentAesKeyB64` TEXT,
+        `attachmentChunkCount` INTEGER NOT NULL,
+        `receivedAtMs` INTEGER NOT NULL,
+        `attemptCount` INTEGER NOT NULL,
+        `lastAttemptAtMs` INTEGER NOT NULL,
+        PRIMARY KEY(`messageId`)
+      )
+      """.trimIndent()
+    )
+    db.execSQL(
+      "CREATE INDEX IF NOT EXISTS `index_pending_inbound_recipientUid_receivedAtMs` ON `pending_inbound` (`recipientUid`, `receivedAtMs`)"
+    )
   }
 }
 
@@ -93,7 +131,7 @@ class AmKaDatabaseProvider(
         val built =
           Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
             .openHelperFactory(factory)
-            .addMigrations(MIGRATION_3_4)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
             .build()
         // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
         built.openHelper.writableDatabase

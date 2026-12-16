@@ -176,3 +176,31 @@ data class PendingDeletionEntity(
   val startedAtMs: Long,
   val lastError: String? = null,
 )
+
+@Entity(
+  tableName = "pending_inbound",
+  indices = [Index(value = ["recipientUid", "receivedAtMs"])],
+)
+data class PendingInboundEntity(
+  @PrimaryKey val messageId: String,
+  val relayDocId: String,
+  val senderUid: String,
+  val recipientUid: String,
+  val conversationId: String,
+  val signalMsgType: Int,
+  val bodyText: String,
+  val sentAtMs: Long,
+  val expiresAtEpochMs: Long,
+  val expiresInMs: Long,
+  val identityChanged: Boolean,
+  val keyVersion: Int,
+  val hasAttachment: Boolean,
+  val attachmentFileName: String? = null,
+  val attachmentMimeType: String? = null,
+  val attachmentSizeBytes: Long = 0L,
+  val attachmentAesKeyB64: String? = null,
+  val attachmentChunkCount: Int = 0,
+  val receivedAtMs: Long,
+  val attemptCount: Int = 0,
+  val lastAttemptAtMs: Long = 0L,
+)

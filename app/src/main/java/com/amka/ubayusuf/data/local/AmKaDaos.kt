@@ -195,3 +195,26 @@ interface PendingDeletionDao {
   @Query("DELETE FROM pending_deletions WHERE uid = :uid")
   suspend fun deleteByUid(uid: String)
 }
+
+@Dao
+interface PendingInboundDao {
+  @Insert(onConflict = OnConflictStrategy.IGNORE)
+  suspend fun insertIfAbsent(item: PendingInboundEntity): Long
+
+  @Query("SELECT * FROM pending_inbound WHERE messageId = :messageId LIMIT 1")
+  suspend fun getById(messageId: String): PendingInboundEntity?
+
+  @Query("SELECT * FROM pending_inbound WHERE recipientUid = :recipientUid ORDER BY receivedAtMs ASC")
+  suspend fun getPendingForRecipient(recipientUid: String): List<PendingInboundEntity>
+
+  @Query(
+    "UPDATE pending_inbound SET attemptCount = :attemptCount, lastAttemptAtMs = :lastAttemptAtMs WHERE messageId = :messageId"
+  )
+  suspend fun recordAttempt(messageId: String, attemptCount: Int, lastAttemptAtMs: Long)
+
+  @Query("DELETE FROM pending_inbound WHERE messageId = :messageId")
+  suspend fun deleteById(messageId: String): Int
+
+  @Query("DELETE FROM pending_inbound")
+  suspend fun clearAll()
+}

@@ -77,6 +77,7 @@ class ChatRelayEndToEndTest {
     var failNextUpload = false
     var failNextRelayDelete = false
     var failNextAckDelete = false
+    var remainingChunkDownloadFailures = 0
     var deleteRelayAttempts = 0
     var deleteAckAttempts = 0
 
@@ -165,6 +166,10 @@ class ChatRelayEndToEndTest {
           docId: String,
           chunkCount: Int,
         ): List<ByteArray> {
+          if (remainingChunkDownloadFailures > 0) {
+            remainingChunkDownloadFailures--
+            throw IOException("Simulated chunk download failure")
+          }
           val msgChunks = chunkBoxes[recipientUid]?.get(docId) ?: error("Missing chunk map for $docId")
           return (0 until chunkCount).map { idx ->
             msgChunks[idx] ?: error("Missing chunk #$idx for $docId")
@@ -594,6 +599,281 @@ class ChatRelayEndToEndTest {
         assertTrue(savedFile.exists())
         assertEquals("secret_blueprint.pdf", savedFile.name)
         assertTrue(savedFile.readBytes().contentEquals(rawDocumentBytes))
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `failed chunk download persists pending_inbound across stopSync and repo restart then recovers without data loss`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_attach_b01_recovery").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_b01.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_b01"
+      val bobUid = "bob_b01"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_b01", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_b01", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_b01", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_b01", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val rawDocumentBytes = ByteArray(1_350_000) { idx -> ((idx * 17 + 9) and 0xFF).toByte() }
+        val res =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_b01",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "recovered_blueprint.pdf",
+            mimeType = "application/pdf",
+            rawBytes = rawDocumentBytes,
+            captionText = "Must survive crash",
+          )
+        assertTrue(res is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+
+        // 1. Signal decrypt succeeds (ratchet advances), but chunk download fails twice.
+        relay.remainingChunkDownloadFailures = 2
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+
+        // Verify relay doc & chunks were NOT deleted, message isn't committed yet, and pending_inbound is durably saved.
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(3, relay.chunkBoxes[bobUid]?.get(relayItem.messageId)?.size)
+        assertEquals(0, relay.deleteRelayAttempts)
+        assertTrue(bobRepo.observeMessages(bobUid, convId).first().isEmpty())
+        val stagedAfterFirstFail =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId)
+        assertNotNull(stagedAfterFirstFail)
+        assertTrue(stagedAfterFirstFail!!.hasAttachment)
+        assertEquals("recovered_blueprint.pdf", stagedAfterFirstFail.attachmentFileName)
+        assertEquals(1, stagedAfterFirstFail.attemptCount)
+
+        // 2. Simulate full stopSync() + process/repository restart (and DB session close/reopen).
+        bobRepo.stopSync()
+        bobDbProvider.closeSession()
+        val bobRepoAfterRestart =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        // Re-deliver same relay doc while download still fails once: must NOT re-decrypt or delete relay doc.
+        bobRepoAfterRestart.processInboundRelayItem(bobUid, relayItem)
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(0, relay.deleteRelayAttempts)
+        val stagedAfterSecondFail =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId)
+        assertEquals(2, stagedAfterSecondFail?.attemptCount)
+
+        // 3. Recovery retry runs with network restored -> downloads chunks, decrypts, commits message, clears pending_inbound, then deletes relay doc.
+        assertEquals(0, relay.remainingChunkDownloadFailures)
+        bobRepoAfterRestart.retryPendingInboundNow(bobUid)
+
+        val remainingPending =
+          bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getPendingForRecipient(bobUid)
+        assertTrue("pending_inbound must be cleared after successful delivery", remainingPending.isEmpty())
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+        assertTrue(relay.chunkBoxes[bobUid]?.get(relayItem.messageId).isNullOrEmpty())
+        assertEquals(1, relay.deleteRelayAttempts)
+
+        val bobMsgs = bobRepoAfterRestart.observeMessages(bobUid, convId).first()
+        assertEquals(1, bobMsgs.size)
+        val bobMsg = bobMsgs.single()
+        assertEquals("Must survive crash", bobMsg.bodyText)
+        assertEquals("application/pdf", bobMsg.mediaType)
+        val savedFile = File(bobMsg.localMediaPath!!)
+        assertTrue(savedFile.exists())
+        assertTrue(savedFile.readBytes().contentEquals(rawDocumentBytes))
+
+        val aliceAcks = relay.pendingAcksFor(aliceUid)
+        assertEquals(1, aliceAcks.size)
+        assertEquals("delivered", aliceAcks.single().ackType)
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `startSyncForUser automatically recovers pending_inbound attachments on app reconnect`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_attach_b01_sync").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_b01_sync.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_sync"
+      val bobUid = "bob_sync"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_sync", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_sync", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_sync", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_sync", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val payload = ByteArray(700_000) { idx -> (idx and 0xFF).toByte() }
+        val sendRes =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_sync",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "sync_doc.bin",
+            mimeType = "application/octet-stream",
+            rawBytes = payload,
+          )
+        assertTrue(sendRes is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        relay.remainingChunkDownloadFailures = 1
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+        assertNotNull(bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getById(relayItem.messageId))
+        bobRepo.stopSync()
+
+        // Network returns; startSyncForUser on restarted repo should automatically drain pending_inbound.
+        val bobRepoRestarted =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        bobRepoRestarted.startSyncForUser(bobUid, scope)
+
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+          val deadline = System.currentTimeMillis() + 5_000L
+          while (
+            System.currentTimeMillis() < deadline &&
+              bobRepoRestarted.observeMessages(bobUid, convId).first().isEmpty()
+          ) {
+            kotlinx.coroutines.delay(25L)
+          }
+        }
+        bobRepoRestarted.stopSync()
+
+        val msgs = bobRepoRestarted.observeMessages(bobUid, convId).first()
+        assertEquals(1, msgs.size)
+        val saved = File(msgs.single().localMediaPath!!)
+        assertTrue(saved.exists() && saved.readBytes().contentEquals(payload))
+        assertTrue(bobDbProvider.getDatabaseForUser(bobUid).pendingInboundDao().getPendingForRecipient(bobUid).isEmpty())
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
+        storage.wipeUserMedia(aliceUid)
+        storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `DuplicateMessageException redelivery with pre-staged pending_inbound never deletes relay doc`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_dup_b01").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs_dup_b01.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+      val storage = LocalAttachmentStorage(context)
+
+      val aliceUid = "alice_dup_b01"
+      val bobUid = "bob_dup_b01"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_dup", aliceDbProvider, manager)
+        val bobBundle = provisionIdentity(bobUid, "and_b_dup", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_dup", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_dup", bobBundle)
+
+        val aliceRepo =
+          ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+        val bobRepo =
+          ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort, storage)
+
+        val payload = ByteArray(128_000) { idx -> ((idx * 3) and 0xFF).toByte() }
+        val res =
+          aliceRepo.sendEncryptedAttachment(
+            selfUid = aliceUid,
+            selfDeviceId = "and_a_dup",
+            peerUid = bobUid,
+            peerName = "Bob",
+            fileName = "contract.pdf",
+            mimeType = "application/pdf",
+            rawBytes = payload,
+          )
+        assertTrue(res is AmKaResult.Success)
+
+        val relayItem = relay.pendingRelayItemsFor(bobUid).single()
+        relay.remainingChunkDownloadFailures = 1
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+
+        // Confirm pending_inbound exists and relay doc still intact after first download failure.
+        val bobDb = bobDbProvider.getDatabaseForUser(bobUid)
+        assertNotNull(bobDb.pendingInboundDao().getById(relayItem.messageId))
+        assertEquals(1, relay.pendingRelayItemsFor(bobUid).size)
+        assertEquals(0, relay.deleteRelayAttempts)
+
+        // Second delivery of exact same relayItem must succeed via pending_inbound without DuplicateMessageException loss.
+        bobRepo.processInboundRelayItem(bobUid, relayItem)
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+        val delivered = bobRepo.observeMessages(bobUid, convId).first().single()
+        assertTrue(File(delivered.localMediaPath!!).readBytes().contentEquals(payload))
+        assertEquals(0, relay.pendingRelayItemsFor(bobUid).size)
+
+        // Verify bounded exponential backoff schedule
+        assertEquals(2_000L, ChatRelayRepository.retryBackoffMsForAttempt(1))
+        assertEquals(4_000L, ChatRelayRepository.retryBackoffMsForAttempt(2))
+        assertEquals(60_000L, ChatRelayRepository.retryBackoffMsForAttempt(10))
 
         aliceDbProvider.closeAndWipe(aliceUid)
         bobDbProvider.closeAndWipe(bobUid)

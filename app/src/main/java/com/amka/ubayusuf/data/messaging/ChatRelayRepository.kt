@@ -2,6 +2,7 @@ package com.amka.ubayusuf.data.messaging
 
 import android.util.Base64
 import android.util.Log
+import androidx.room.withTransaction
 import com.amka.ubayusuf.core.crypto.AttachmentCodec
 import com.amka.ubayusuf.core.crypto.PeerPreKeyMaterial
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
@@ -13,9 +14,11 @@ import com.amka.ubayusuf.core.firebase.AmKaResult
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.OperationType
 import com.amka.ubayusuf.core.firebase.handleFirestoreError
+import com.amka.ubayusuf.data.local.AmKaDatabase
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.local.MessageEntity
+import com.amka.ubayusuf.data.local.PendingInboundEntity
 import com.amka.ubayusuf.data.local.SignalPreKeyEntity
 import com.amka.ubayusuf.data.remote.DeliveryAckDoc
 import com.amka.ubayusuf.data.remote.KeyBundleDoc
@@ -648,7 +651,6 @@ class ChatRelayRepository(
   private val cryptoMutex = Mutex()
   private val storesByUid = ConcurrentHashMap<String, SqlCipherSignalProtocolStore>()
   private val inFlightInboundIds = ConcurrentHashMap.newKeySet<String>()
-  private val decryptedAttachmentPendingByMsgId = ConcurrentHashMap<String, com.amka.ubayusuf.core.crypto.DecryptedWirePayload>()
   private val _missingLocalIdentityUid = MutableStateFlow<String?>(null)
   val missingLocalIdentityUid: StateFlow<String?> = _missingLocalIdentityUid.asStateFlow()
   private var syncUid: String? = null
@@ -1123,11 +1125,44 @@ class ChatRelayRepository(
       }
 
     childScope.launch {
+      retryPendingInboundItems(uid, respectBackoff = false)
       while (true) {
         runCatching {
           databaseProvider.getDatabaseForUser(uid).messageDao().deleteExpired(System.currentTimeMillis())
         }
-        delay(60_000L)
+        delay(PENDING_RETRY_POLL_INTERVAL_MS)
+        retryPendingInboundItems(uid, respectBackoff = true)
+      }
+    }
+  }
+
+  suspend fun retryPendingInboundNow(uid: String) {
+    retryPendingInboundItems(uid, respectBackoff = false)
+  }
+
+  private suspend fun retryPendingInboundItems(
+    uid: String,
+    respectBackoff: Boolean,
+  ) {
+    if (!remotePort.isAvailable) return
+    val localDb = runCatching { databaseProvider.getDatabaseForUser(uid) }.getOrNull() ?: return
+    val pendingList =
+      runCatching { localDb.pendingInboundDao().getPendingForRecipient(uid) }
+        .getOrDefault(emptyList())
+    val nowMs = System.currentTimeMillis()
+    for (pending in pendingList) {
+      if (respectBackoff) {
+        if (pending.attemptCount >= MAX_AUTOMATIC_RETRY_ATTEMPTS) continue
+        if (pending.attemptCount > 0 && pending.lastAttemptAtMs > 0L) {
+          val backoffMs = retryBackoffMsForAttempt(pending.attemptCount)
+          if (nowMs - pending.lastAttemptAtMs < backoffMs) continue
+        }
+      }
+      if (!inFlightInboundIds.add(pending.messageId)) continue
+      try {
+        finalizePendingInboundItem(selfUid = uid, localDb = localDb, pending = pending)
+      } finally {
+        inFlightInboundIds.remove(pending.messageId)
       }
     }
   }
@@ -1149,144 +1184,271 @@ class ChatRelayRepository(
 
       // Idempotency guard if duplicate snapshot arrives after local persistence when relay delete was interrupted.
       if (localDb.messageDao().getMessage(messageId) != null) {
+        localDb.pendingInboundDao().deleteById(messageId)
         runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-        decryptedAttachmentPendingByMsgId.remove(messageId)
         return
       }
 
-      val decrypted =
-        decryptedAttachmentPendingByMsgId[messageId]
-          ?: try {
-            cryptoMutex.withLock {
-              val store =
-                getOrOpenStoreLocked(selfUid)
-                  ?: run {
-                    _missingLocalIdentityUid.value = selfUid
-                    return
-                  }
-              val outcome =
-                signalEngine.decryptEnvelope(
-                  store = store,
-                  senderUid = senderUid,
-                  signalMsgType = item.signalMsgType,
-                  ciphertext = item.ciphertext,
-                )
-              replenishPreKeysIfLowLocked(selfUid, store)
-              outcome
-            }
-          } catch (_: DuplicateMessageException) {
+      // If already decrypted and staged in encrypted Room, complete delivery without re-decrypting.
+      val alreadyPending = localDb.pendingInboundDao().getById(messageId)
+      if (alreadyPending != null) {
+        finalizePendingInboundItem(
+          selfUid = selfUid,
+          localDb = localDb,
+          pending = alreadyPending,
+          relayDocIdOverride = item.docId,
+        )
+        return
+      }
+
+      val stagedPending: PendingInboundEntity? =
+        cryptoMutex.withLock {
+          // Re-check inside crypto lock before consuming ratchet state.
+          localDb.pendingInboundDao().getById(messageId)?.let { return@withLock it }
+          if (localDb.messageDao().getMessage(messageId) != null) {
             runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-            return
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
-            return
+            return@withLock null
           }
 
-      val env = decrypted.envelope
-      if (env.senderUid != senderUid) {
-        Log.w("AmKaRelay", "Rejected envelope sender mismatch: ${env.senderUid} != $senderUid")
-        return
-      }
+          val store =
+            getOrOpenStoreLocked(selfUid)
+              ?: run {
+                _missingLocalIdentityUid.value = selfUid
+                return@withLock null
+              }
 
-      var mediaType: String? = null
-      var localMediaPath: String? = null
-      val attachmentMeta = env.attachment
-      if (attachmentMeta != null) {
-        if (attachmentMeta.chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE || item.chunkCount != attachmentMeta.chunkCount) {
-          Log.w("AmKaRelay", "Rejected invalid chunkCount=${item.chunkCount} vs envelope=${attachmentMeta.chunkCount}")
-          return
+          val decrypted =
+            try {
+              signalEngine.decryptEnvelope(
+                store = store,
+                senderUid = senderUid,
+                signalMsgType = item.signalMsgType,
+                ciphertext = item.ciphertext,
+              )
+            } catch (_: DuplicateMessageException) {
+              val pendingOnDup = localDb.pendingInboundDao().getById(messageId)
+              if (pendingOnDup != null) {
+                return@withLock pendingOnDup
+              }
+              // Only delete relay doc if pending_inbound has nothing awaiting completion.
+              runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
+              return@withLock null
+            } catch (e: Exception) {
+              Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
+              return@withLock null
+            }
+
+          val env = decrypted.envelope
+          if (env.senderUid != senderUid) {
+            Log.w("AmKaRelay", "Rejected envelope sender mismatch: ${env.senderUid} != $senderUid")
+            return@withLock null
+          }
+
+          val attachmentMeta = env.attachment
+          if (attachmentMeta != null) {
+            if (
+              attachmentMeta.chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE ||
+                item.chunkCount != attachmentMeta.chunkCount ||
+                attachmentMeta.aesKeyB64.isBlank() ||
+                attachmentMeta.fileName.isBlank()
+            ) {
+              Log.w(
+                "AmKaRelay",
+                "Rejected invalid attachment metadata for $messageId: chunkCount=${item.chunkCount}"
+              )
+              return@withLock null
+            }
+          }
+
+          val nowMs = System.currentTimeMillis()
+          val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
+          val pending =
+            PendingInboundEntity(
+              messageId = messageId,
+              relayDocId = item.docId,
+              senderUid = senderUid,
+              recipientUid = selfUid,
+              conversationId = conversationId,
+              signalMsgType = item.signalMsgType,
+              bodyText = env.text,
+              sentAtMs = env.sentAtMs,
+              expiresAtEpochMs = item.expiresAtEpochMs,
+              expiresInMs = env.expiresInMs,
+              identityChanged = decrypted.identityChanged,
+              keyVersion = env.keyVersion,
+              hasAttachment = attachmentMeta != null,
+              attachmentFileName = attachmentMeta?.fileName,
+              attachmentMimeType = attachmentMeta?.mimeType?.ifBlank { "application/octet-stream" },
+              attachmentSizeBytes = attachmentMeta?.fileSizeBytes ?: 0L,
+              attachmentAesKeyB64 = attachmentMeta?.aesKeyB64,
+              attachmentChunkCount = attachmentMeta?.chunkCount ?: 0,
+              receivedAtMs = nowMs,
+              attemptCount = 0,
+              lastAttemptAtMs = 0L,
+            )
+
+          // Persist decrypted payload atomically into SQLCipher Room before any chunk download or prekey network I/O.
+          localDb.pendingInboundDao().insertIfAbsent(pending)
+          runCatching { replenishPreKeysIfLowLocked(selfUid, store) }
+          localDb.pendingInboundDao().getById(messageId) ?: pending
         }
-        // Cache Signal-decrypted metadata in memory in case chunk download needs retry.
-        decryptedAttachmentPendingByMsgId[messageId] = decrypted
-        val chunks =
-          try {
-            remotePort.downloadRelayChunks(selfUid, item.docId, attachmentMeta.chunkCount)
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed downloading chunks for $messageId: ${e.message}")
-            return
-          }
-        val plainAttachmentBytes =
-          try {
-            AttachmentCodec.reassembleAndDecrypt(chunks, attachmentMeta.aesKeyB64)
-          } catch (e: Exception) {
-            Log.w("AmKaRelay", "Failed decrypting attachment $messageId: ${e.message}")
-            decryptedAttachmentPendingByMsgId.remove(messageId)
-            return
-          }
-        if (plainAttachmentBytes.size.toLong() > AttachmentCodec.MAX_ATTACHMENT_BYTES) {
-          Log.w("AmKaRelay", "Rejected oversized attachment $messageId: ${plainAttachmentBytes.size}")
-          decryptedAttachmentPendingByMsgId.remove(messageId)
-          return
-        }
-        mediaType = attachmentMeta.mimeType.ifBlank { "application/octet-stream" }
-        localMediaPath =
-          attachmentStorage?.saveAttachmentBytes(
-            uid = selfUid,
-            messageId = messageId,
-            fileName = attachmentMeta.fileName,
-            bytes = plainAttachmentBytes,
-          )
-      }
 
-      val nowMs = System.currentTimeMillis()
-      val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
-      val existingConv = localDb.conversationDao().getConversation(conversationId)
-      val peerName =
-        existingConv?.peerNameSnapshot?.ifBlank { null }
-          ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == senderUid }
-            ?.let { "${it.firstName} ${it.lastName}".trim() }
-          ?: senderUid
-
-      val expiresAtMs =
-        if (item.expiresAtEpochMs > nowMs) item.expiresAtEpochMs
-        else nowMs + env.expiresInMs.coerceIn(ConversationEntity.MIN_SPARK_RELAY_MS, ConversationEntity.MAX_SPARK_RELAY_MS)
-
-      localDb.messageDao().upsert(
-        MessageEntity(
-          messageId = messageId,
-          conversationId = conversationId,
-          senderUid = senderUid,
-          recipientUid = selfUid,
-          bodyText = env.text,
-          mediaType = mediaType,
-          localMediaPath = localMediaPath,
-          deliveryStatus = MessageEntity.STATUS_DELIVERED,
-          sentAtMs = env.sentAtMs,
-          expiresAtMs = expiresAtMs,
-          isRead = false,
-          signalMsgType = item.signalMsgType,
+      if (stagedPending != null) {
+        finalizePendingInboundItem(
+          selfUid = selfUid,
+          localDb = localDb,
+          pending = stagedPending,
+          relayDocIdOverride = item.docId,
         )
-      )
-      decryptedAttachmentPendingByMsgId.remove(messageId)
-
-      val previewText =
-        env.text.ifBlank {
-          attachmentMeta?.let { attachmentPreviewText(it.fileName, it.mimeType) } ?: env.text
-        }
-      val unread = (existingConv?.unreadCount ?: 0) + 1
-      localDb.conversationDao().upsert(
-        ConversationEntity(
-          conversationId = conversationId,
-          peerUid = senderUid,
-          peerNameSnapshot = peerName,
-          lastMessagePreview = previewText.take(80),
-          lastMessageAtMs = env.sentAtMs,
-          unreadCount = unread,
-          peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || decrypted.identityChanged,
-          defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
-        )
-      )
-
-      emitDeliveryAck(
-        senderUid = senderUid,
-        fromUid = selfUid,
-        messageId = messageId,
-        ackType = DeliveryAckDoc.ACK_DELIVERED,
-      )
-      runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
+      }
     } finally {
       inFlightInboundIds.remove(messageId)
     }
+  }
+
+  private suspend fun finalizePendingInboundItem(
+    selfUid: String,
+    localDb: AmKaDatabase,
+    pending: PendingInboundEntity,
+    relayDocIdOverride: String? = null,
+  ): Boolean {
+    val messageId = pending.messageId
+    val relayDocId = relayDocIdOverride ?: pending.relayDocId
+
+    if (localDb.messageDao().getMessage(messageId) != null) {
+      localDb.pendingInboundDao().deleteById(messageId)
+      runCatching { remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount) }
+      return true
+    }
+
+    var mediaType: String? = null
+    var localMediaPath: String? = null
+    if (pending.hasAttachment) {
+      val chunkCount = pending.attachmentChunkCount
+      val aesKeyB64 = pending.attachmentAesKeyB64
+      val fileName = pending.attachmentFileName
+      val safeMime =
+        pending.attachmentMimeType?.ifBlank { "application/octet-stream" } ?: "application/octet-stream"
+
+      if (chunkCount !in 1..AttachmentCodec.MAX_CHUNKS_PER_MESSAGE || aesKeyB64.isNullOrBlank() || fileName.isNullOrBlank()) {
+        Log.w("AmKaRelay", "Discarded malformed pending inbound attachment $messageId")
+        localDb.pendingInboundDao().deleteById(messageId)
+        return false
+      }
+
+      val plainAttachmentBytes =
+        try {
+          val chunks = remotePort.downloadRelayChunks(selfUid, relayDocId, chunkCount)
+          if (chunks.size != chunkCount) {
+            throw IllegalStateException("Incomplete chunk download for $messageId")
+          }
+          AttachmentCodec.reassembleAndDecrypt(chunks, aesKeyB64)
+        } catch (_: Exception) {
+          Log.w("AmKaRelay", "Deferred attachment download/decrypt for pending message $messageId")
+          localDb.pendingInboundDao().recordAttempt(
+            messageId = messageId,
+            attemptCount = pending.attemptCount + 1,
+            lastAttemptAtMs = System.currentTimeMillis(),
+          )
+          return false
+        }
+
+      if (plainAttachmentBytes.size.toLong() > AttachmentCodec.MAX_ATTACHMENT_BYTES) {
+        Log.w("AmKaRelay", "Rejected oversized pending attachment $messageId: ${plainAttachmentBytes.size}")
+        localDb.pendingInboundDao().deleteById(messageId)
+        return false
+      }
+
+      mediaType = safeMime
+      localMediaPath =
+        try {
+          attachmentStorage?.saveAttachmentBytes(
+            uid = selfUid,
+            messageId = messageId,
+            fileName = fileName,
+            bytes = plainAttachmentBytes,
+          )
+        } catch (_: Exception) {
+          Log.w("AmKaRelay", "Deferred local attachment save for pending message $messageId")
+          localDb.pendingInboundDao().recordAttempt(
+            messageId = messageId,
+            attemptCount = pending.attemptCount + 1,
+            lastAttemptAtMs = System.currentTimeMillis(),
+          )
+          return false
+        }
+    }
+
+    val nowMs = System.currentTimeMillis()
+    val conversationId = pending.conversationId
+    val expiresAtMs =
+      if (pending.expiresAtEpochMs > nowMs) pending.expiresAtEpochMs
+      else nowMs + pending.expiresInMs.coerceIn(ConversationEntity.MIN_SPARK_RELAY_MS, ConversationEntity.MAX_SPARK_RELAY_MS)
+    val previewText =
+      pending.bodyText.ifBlank {
+        if (pending.hasAttachment) {
+          attachmentPreviewText(
+            fileName = pending.attachmentFileName.orEmpty(),
+            mimeType = mediaType ?: "application/octet-stream",
+          )
+        } else {
+          pending.bodyText
+        }
+      }
+
+    localDb.withTransaction {
+      if (localDb.messageDao().getMessage(messageId) == null) {
+        val existingConv = localDb.conversationDao().getConversation(conversationId)
+        val peerName =
+          existingConv?.peerNameSnapshot?.ifBlank { null }
+            ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == pending.senderUid }
+              ?.let { "${it.firstName} ${it.lastName}".trim() }
+            ?: pending.senderUid
+
+        localDb.messageDao().upsert(
+          MessageEntity(
+            messageId = messageId,
+            conversationId = conversationId,
+            senderUid = pending.senderUid,
+            recipientUid = selfUid,
+            bodyText = pending.bodyText,
+            mediaType = mediaType,
+            localMediaPath = localMediaPath,
+            deliveryStatus = MessageEntity.STATUS_DELIVERED,
+            sentAtMs = pending.sentAtMs,
+            expiresAtMs = expiresAtMs,
+            isRead = false,
+            signalMsgType = pending.signalMsgType,
+          )
+        )
+
+        val unread = (existingConv?.unreadCount ?: 0) + 1
+        localDb.conversationDao().upsert(
+          ConversationEntity(
+            conversationId = conversationId,
+            peerUid = pending.senderUid,
+            peerNameSnapshot = peerName,
+            lastMessagePreview = previewText.take(80),
+            lastMessageAtMs = pending.sentAtMs,
+            unreadCount = unread,
+            peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || pending.identityChanged,
+            defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
+          )
+        )
+      }
+      localDb.pendingInboundDao().deleteById(messageId)
+    }
+
+    emitDeliveryAck(
+      senderUid = pending.senderUid,
+      fromUid = selfUid,
+      messageId = messageId,
+      ackType = DeliveryAckDoc.ACK_DELIVERED,
+    )
+    runCatching {
+      remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount)
+    }
+    return true
   }
 
   suspend fun processInboundAcks(
@@ -1324,7 +1486,6 @@ class ChatRelayRepository(
     syncUid = null
     storesByUid.clear()
     inFlightInboundIds.clear()
-    decryptedAttachmentPendingByMsgId.clear()
   }
 
   private suspend fun replenishPreKeysIfLowLocked(
@@ -1406,5 +1567,15 @@ class ChatRelayRepository(
   companion object {
     private const val OTK_REPLENISH_THRESHOLD = 4
     private const val TYPING_INDICATOR_AUTO_CLEAR_MS = 12_000L
+    private const val PENDING_RETRY_POLL_INTERVAL_MS = 10_000L
+    private const val BASE_RETRY_BACKOFF_MS = 2_000L
+    private const val MAX_RETRY_BACKOFF_MS = 60_000L
+    private const val MAX_AUTOMATIC_RETRY_ATTEMPTS = 12
+
+    internal fun retryBackoffMsForAttempt(attemptCount: Int): Long {
+      if (attemptCount <= 0) return 0L
+      val exponent = (attemptCount - 1).coerceAtMost(5)
+      return minOf(MAX_RETRY_BACKOFF_MS, BASE_RETRY_BACKOFF_MS shl exponent)
+    }
   }
 }
