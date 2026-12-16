@@ -62,6 +62,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run unit & Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --console=plain
+
       - name: Assemble debug APK
         run: |
           ./gradlew :app:assembleDebug \
