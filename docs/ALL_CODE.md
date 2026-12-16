@@ -1,7 +1,7 @@
 # AmKa — Full Code Bundle
-Generated at: 2026-12-15T07:56:56Z
-Commit: 62a19b5
-Files: 84
+Generated at: 2026-12-16T07:19:11Z
+Commit: a90801b
+Files: 87
 
 ## Table of Contents
 - .github/README_CI.md
@@ -9,6 +9,8 @@ Files: 84
 - .github/workflows/release-apk.yml
 - app/build.gradle.kts
 - app/proguard-rules.pro
+- app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/3.json
+- app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/4.json
 - app/src/androidTest/java/com/amka/ubayusuf/ExampleInstrumentedTest.kt
 - app/src/main/AndroidManifest.xml
 - app/src/main/java/com/amka/ubayusuf/AmKaApplication.kt
@@ -69,6 +71,7 @@ Files: 84
 - app/src/test/java/com/amka/ubayusuf/core/firebase/FirebaseSparkInitializationTest.kt
 - app/src/test/java/com/amka/ubayusuf/core/security/KeystoreVaultKeyManagerTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/auth/UsernameAndContactFlowTest.kt
+- app/src/test/java/com/amka/ubayusuf/data/local/AmKaDatabaseMigrationTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/local/AmKaDatabaseTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/messaging/ChatRelayEndToEndTest.kt
 - app/src/test/java/com/amka/ubayusuf/data/messaging/ImageCompressionAndStorageTest.kt
@@ -687,6 +690,9 @@ android {
       }
     }
   }
+  sourceSets {
+    getByName("debug").assets.directories.add("$projectDir/schemas")
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -720,6 +726,10 @@ secrets {
 }
 
 // Google Services Gradle plugin processes app/google-services.json with strict package matching.
+
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
@@ -775,6 +785,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.room.testing)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)
@@ -810,6 +821,1342 @@ dependencies {
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+```
+
+## app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/3.json
+```json
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 3,
+    "identityHash": "c253525b8b89edf9487ed10fcaaa1ffd",
+    "entities": [
+      {
+        "tableName": "members",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `firstName` TEXT NOT NULL, `lastName` TEXT NOT NULL, `photoUrl` TEXT, `status` TEXT NOT NULL, `hideOnlineStatus` INTEGER NOT NULL, `hideLastSeen` INTEGER NOT NULL, `isOnline` INTEGER NOT NULL, `lastSeenAtMs` INTEGER, `isBlocked` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstName",
+            "columnName": "firstName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastName",
+            "columnName": "lastName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "photoUrl",
+            "columnName": "photoUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideOnlineStatus",
+            "columnName": "hideOnlineStatus",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideLastSeen",
+            "columnName": "hideLastSeen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOnline",
+            "columnName": "isOnline",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenAtMs",
+            "columnName": "lastSeenAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "isBlocked",
+            "columnName": "isBlocked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "conversations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`conversationId` TEXT NOT NULL, `peerUid` TEXT NOT NULL, `peerNameSnapshot` TEXT NOT NULL, `lastMessagePreview` TEXT NOT NULL, `lastMessageAtMs` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `peerIdentityChanged` INTEGER NOT NULL, `defaultExpiryMs` INTEGER NOT NULL, PRIMARY KEY(`conversationId`))",
+        "fields": [
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerUid",
+            "columnName": "peerUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerNameSnapshot",
+            "columnName": "peerNameSnapshot",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessagePreview",
+            "columnName": "lastMessagePreview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessageAtMs",
+            "columnName": "lastMessageAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unreadCount",
+            "columnName": "unreadCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerIdentityChanged",
+            "columnName": "peerIdentityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "defaultExpiryMs",
+            "columnName": "defaultExpiryMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "conversationId"
+          ]
+        }
+      },
+      {
+        "tableName": "messages",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderUid` TEXT NOT NULL, `recipientUid` TEXT NOT NULL, `bodyText` TEXT NOT NULL, `mediaType` TEXT, `localMediaPath` TEXT, `deliveryStatus` TEXT NOT NULL, `sentAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `signalMsgType` INTEGER NOT NULL, PRIMARY KEY(`messageId`))",
+        "fields": [
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderUid",
+            "columnName": "senderUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientUid",
+            "columnName": "recipientUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bodyText",
+            "columnName": "bodyText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mediaType",
+            "columnName": "mediaType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localMediaPath",
+            "columnName": "localMediaPath",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "deliveryStatus",
+            "columnName": "deliveryStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sentAtMs",
+            "columnName": "sentAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAtMs",
+            "columnName": "expiresAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isRead",
+            "columnName": "isRead",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signalMsgType",
+            "columnName": "signalMsgType",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_messages_conversationId_sentAtMs",
+            "unique": false,
+            "columnNames": [
+              "conversationId",
+              "sentAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_sentAtMs` ON `${TABLE_NAME}` (`conversationId`, `sentAtMs`)"
+          },
+          {
+            "name": "index_messages_expiresAtMs",
+            "unique": false,
+            "columnNames": [
+              "expiresAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_expiresAtMs` ON `${TABLE_NAME}` (`expiresAtMs`)"
+          }
+        ]
+      },
+      {
+        "tableName": "signal_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `registrationId` INTEGER NOT NULL, `identityKeyPairB64` TEXT NOT NULL, `identityKeyPubB64` TEXT NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `signedPreKeyRecordB64` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `kyberPreKeyRecordB64` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "registrationId",
+            "columnName": "registrationId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPairB64",
+            "columnName": "identityKeyPairB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPubB64",
+            "columnName": "identityKeyPubB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyRecordB64",
+            "columnName": "signedPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyRecordB64",
+            "columnName": "kyberPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_prekeys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `keyId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `isUploaded` INTEGER NOT NULL, PRIMARY KEY(`uid`, `keyVersion`, `keyId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyId",
+            "columnName": "keyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isUploaded",
+            "columnName": "isUploaded",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "keyVersion",
+            "keyId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_kyber_used_base_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `baseKeyB64` TEXT NOT NULL, `usedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `kyberPreKeyId`, `baseKeyB64`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseKeyB64",
+            "columnName": "baseKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "usedAtMs",
+            "columnName": "usedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "kyberPreKeyId",
+            "baseKeyB64"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_peer_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `identityKeyB64` TEXT NOT NULL, `identityChanged` INTEGER NOT NULL, `verified` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyB64",
+            "columnName": "identityKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityChanged",
+            "columnName": "identityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verified",
+            "columnName": "verified",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sender_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `distributionId` TEXT NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`, `distributionId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "distributionId",
+            "columnName": "distributionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId",
+            "distributionId"
+          ]
+        }
+      },
+      {
+        "tableName": "security_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`alertId` TEXT NOT NULL, `type` TEXT NOT NULL, `bindingSeq` INTEGER NOT NULL, `newDeviceId` TEXT NOT NULL, `newDeviceLabel` TEXT NOT NULL, `acknowledged` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`alertId`))",
+        "fields": [
+          {
+            "fieldPath": "alertId",
+            "columnName": "alertId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bindingSeq",
+            "columnName": "bindingSeq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceId",
+            "columnName": "newDeviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceLabel",
+            "columnName": "newDeviceLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "acknowledged",
+            "columnName": "acknowledged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "alertId"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_deletions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `phase` TEXT NOT NULL, `knownPeerUidsCsv` TEXT NOT NULL, `startedAtMs` INTEGER NOT NULL, `lastError` TEXT, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phase",
+            "columnName": "phase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "knownPeerUidsCsv",
+            "columnName": "knownPeerUidsCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtMs",
+            "columnName": "startedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c253525b8b89edf9487ed10fcaaa1ffd')"
+    ]
+  }
+}
+```
+
+## app/schemas/com.amka.ubayusuf.data.local.AmKaDatabase/4.json
+```json
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "c253525b8b89edf9487ed10fcaaa1ffd",
+    "entities": [
+      {
+        "tableName": "members",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `firstName` TEXT NOT NULL, `lastName` TEXT NOT NULL, `photoUrl` TEXT, `status` TEXT NOT NULL, `hideOnlineStatus` INTEGER NOT NULL, `hideLastSeen` INTEGER NOT NULL, `isOnline` INTEGER NOT NULL, `lastSeenAtMs` INTEGER, `isBlocked` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstName",
+            "columnName": "firstName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastName",
+            "columnName": "lastName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "photoUrl",
+            "columnName": "photoUrl",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideOnlineStatus",
+            "columnName": "hideOnlineStatus",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "hideLastSeen",
+            "columnName": "hideLastSeen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOnline",
+            "columnName": "isOnline",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenAtMs",
+            "columnName": "lastSeenAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "isBlocked",
+            "columnName": "isBlocked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "conversations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`conversationId` TEXT NOT NULL, `peerUid` TEXT NOT NULL, `peerNameSnapshot` TEXT NOT NULL, `lastMessagePreview` TEXT NOT NULL, `lastMessageAtMs` INTEGER NOT NULL, `unreadCount` INTEGER NOT NULL, `peerIdentityChanged` INTEGER NOT NULL, `defaultExpiryMs` INTEGER NOT NULL, PRIMARY KEY(`conversationId`))",
+        "fields": [
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerUid",
+            "columnName": "peerUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerNameSnapshot",
+            "columnName": "peerNameSnapshot",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessagePreview",
+            "columnName": "lastMessagePreview",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastMessageAtMs",
+            "columnName": "lastMessageAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unreadCount",
+            "columnName": "unreadCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "peerIdentityChanged",
+            "columnName": "peerIdentityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "defaultExpiryMs",
+            "columnName": "defaultExpiryMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "conversationId"
+          ]
+        }
+      },
+      {
+        "tableName": "messages",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageId` TEXT NOT NULL, `conversationId` TEXT NOT NULL, `senderUid` TEXT NOT NULL, `recipientUid` TEXT NOT NULL, `bodyText` TEXT NOT NULL, `mediaType` TEXT, `localMediaPath` TEXT, `deliveryStatus` TEXT NOT NULL, `sentAtMs` INTEGER NOT NULL, `expiresAtMs` INTEGER NOT NULL, `isRead` INTEGER NOT NULL, `signalMsgType` INTEGER NOT NULL, PRIMARY KEY(`messageId`))",
+        "fields": [
+          {
+            "fieldPath": "messageId",
+            "columnName": "messageId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "conversationId",
+            "columnName": "conversationId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "senderUid",
+            "columnName": "senderUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recipientUid",
+            "columnName": "recipientUid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bodyText",
+            "columnName": "bodyText",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mediaType",
+            "columnName": "mediaType",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localMediaPath",
+            "columnName": "localMediaPath",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "deliveryStatus",
+            "columnName": "deliveryStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sentAtMs",
+            "columnName": "sentAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expiresAtMs",
+            "columnName": "expiresAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isRead",
+            "columnName": "isRead",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signalMsgType",
+            "columnName": "signalMsgType",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "messageId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_messages_conversationId_sentAtMs",
+            "unique": false,
+            "columnNames": [
+              "conversationId",
+              "sentAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_conversationId_sentAtMs` ON `${TABLE_NAME}` (`conversationId`, `sentAtMs`)"
+          },
+          {
+            "name": "index_messages_expiresAtMs",
+            "unique": false,
+            "columnNames": [
+              "expiresAtMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_messages_expiresAtMs` ON `${TABLE_NAME}` (`expiresAtMs`)"
+          }
+        ]
+      },
+      {
+        "tableName": "signal_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `deviceId` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `registrationId` INTEGER NOT NULL, `identityKeyPairB64` TEXT NOT NULL, `identityKeyPubB64` TEXT NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `signedPreKeyRecordB64` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `kyberPreKeyRecordB64` TEXT NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "registrationId",
+            "columnName": "registrationId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPairB64",
+            "columnName": "identityKeyPairB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyPubB64",
+            "columnName": "identityKeyPubB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyRecordB64",
+            "columnName": "signedPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyRecordB64",
+            "columnName": "kyberPreKeyRecordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_prekeys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `keyVersion` INTEGER NOT NULL, `keyId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `isUploaded` INTEGER NOT NULL, PRIMARY KEY(`uid`, `keyVersion`, `keyId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyVersion",
+            "columnName": "keyVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "keyId",
+            "columnName": "keyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isUploaded",
+            "columnName": "isUploaded",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "keyVersion",
+            "keyId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_kyber_used_base_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `kyberPreKeyId` INTEGER NOT NULL, `signedPreKeyId` INTEGER NOT NULL, `baseKeyB64` TEXT NOT NULL, `usedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `kyberPreKeyId`, `baseKeyB64`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kyberPreKeyId",
+            "columnName": "kyberPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "signedPreKeyId",
+            "columnName": "signedPreKeyId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseKeyB64",
+            "columnName": "baseKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "usedAtMs",
+            "columnName": "usedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "kyberPreKeyId",
+            "baseKeyB64"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sessions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_peer_identities",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `identityKeyB64` TEXT NOT NULL, `identityChanged` INTEGER NOT NULL, `verified` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityKeyB64",
+            "columnName": "identityKeyB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "identityChanged",
+            "columnName": "identityChanged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verified",
+            "columnName": "verified",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_sender_keys",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `remoteName` TEXT NOT NULL, `deviceId` INTEGER NOT NULL, `distributionId` TEXT NOT NULL, `recordB64` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`uid`, `remoteName`, `deviceId`, `distributionId`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remoteName",
+            "columnName": "remoteName",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "deviceId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "distributionId",
+            "columnName": "distributionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "recordB64",
+            "columnName": "recordB64",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid",
+            "remoteName",
+            "deviceId",
+            "distributionId"
+          ]
+        }
+      },
+      {
+        "tableName": "security_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`alertId` TEXT NOT NULL, `type` TEXT NOT NULL, `bindingSeq` INTEGER NOT NULL, `newDeviceId` TEXT NOT NULL, `newDeviceLabel` TEXT NOT NULL, `acknowledged` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, PRIMARY KEY(`alertId`))",
+        "fields": [
+          {
+            "fieldPath": "alertId",
+            "columnName": "alertId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "type",
+            "columnName": "type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bindingSeq",
+            "columnName": "bindingSeq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceId",
+            "columnName": "newDeviceId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "newDeviceLabel",
+            "columnName": "newDeviceLabel",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "acknowledged",
+            "columnName": "acknowledged",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "alertId"
+          ]
+        }
+      },
+      {
+        "tableName": "pending_deletions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`uid` TEXT NOT NULL, `phase` TEXT NOT NULL, `knownPeerUidsCsv` TEXT NOT NULL, `startedAtMs` INTEGER NOT NULL, `lastError` TEXT, PRIMARY KEY(`uid`))",
+        "fields": [
+          {
+            "fieldPath": "uid",
+            "columnName": "uid",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phase",
+            "columnName": "phase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "knownPeerUidsCsv",
+            "columnName": "knownPeerUidsCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAtMs",
+            "columnName": "startedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "uid"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c253525b8b89edf9487ed10fcaaa1ffd')"
+    ]
+  }
+}
 ```
 
 ## app/src/androidTest/java/com/amka/ubayusuf/ExampleInstrumentedTest.kt
@@ -4816,6 +6163,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.amka.ubayusuf.core.preferences.vaultScopeForUid
 import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
@@ -4835,8 +6184,8 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     SecurityEventEntity::class,
     PendingDeletionEntity::class,
   ],
-  version = 3,
-  exportSchema = false,
+  version = 4,
+  exportSchema = true,
 )
 abstract class AmKaDatabase : RoomDatabase() {
   abstract fun memberDao(): MemberDao
@@ -4848,6 +6197,12 @@ abstract class AmKaDatabase : RoomDatabase() {
   abstract fun signalSenderKeyDao(): SignalSenderKeyDao
   abstract fun securityEventDao(): SecurityEventDao
   abstract fun pendingDeletionDao(): PendingDeletionDao
+}
+
+val MIGRATION_3_4 = object : Migration(3, 4) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    // Baseline no-op migration from v3 to v4 preserving all existing tables and rows.
+  }
 }
 
 /**
@@ -4897,7 +6252,7 @@ class AmKaDatabaseProvider(
         val built =
           Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
             .openHelperFactory(factory)
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(MIGRATION_3_4)
             .build()
         // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
         built.openHelper.writableDatabase
@@ -15227,6 +16582,244 @@ class UsernameAndContactFlowTest {
     composeRule.onNodeWithTag("settings_username_save_button").performClick()
     composeRule.waitForIdle()
     assertEquals("layla_karim1", savedUsername)
+  }
+}
+```
+
+## app/src/test/java/com/amka/ubayusuf/data/local/AmKaDatabaseMigrationTest.kt
+```kotlin
+package com.amka.ubayusuf.data.local
+
+import android.content.Context
+import android.util.Base64
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import androidx.room.testing.MigrationTestHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import com.amka.ubayusuf.core.security.KeyWrappingBackend
+import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
+import com.amka.ubayusuf.core.security.WrappedSecret
+import java.io.File
+import kotlin.io.path.createTempDirectory
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AmKaDatabaseMigrationTest {
+
+  @get:Rule
+  val helper =
+    MigrationTestHelper(
+      InstrumentationRegistry.getInstrumentation(),
+      AmKaDatabase::class.java,
+    )
+
+  private class NoOpBackend : KeyWrappingBackend {
+    override fun encrypt(plaintext: ByteArray, keyAlias: String) =
+      WrappedSecret(
+        Base64.encodeToString(plaintext, Base64.NO_WRAP),
+        Base64.encodeToString(byteArrayOf(1), Base64.NO_WRAP),
+      )
+
+    override fun decrypt(wrapped: WrappedSecret, keyAlias: String) =
+      Base64.decode(wrapped.ciphertextB64, Base64.NO_WRAP)
+
+    override fun deleteMasterKey(keyAlias: String) = Unit
+  }
+
+  private fun seedV3Database(dbName: String) {
+    helper.createDatabase(dbName, 3).apply {
+      execSQL(
+        """
+        INSERT INTO signal_identities (
+          uid, deviceId, keyVersion, registrationId, identityKeyPairB64, identityKeyPubB64,
+          signedPreKeyId, signedPreKeyRecordB64, kyberPreKeyId, kyberPreKeyRecordB64, createdAtMs
+        ) VALUES (
+          'uid_alice', 'dev_alice_1', 2, 4242, 'idPairB64==', 'idPubB64==',
+          7, 'spkRecB64==', 99, 'kyberRecB64==', 1700000001000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_prekeys (uid, keyVersion, keyId, recordB64, isUploaded)
+        VALUES ('uid_alice', 2, 101, 'otkRec101==', 1)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_sessions (uid, remoteName, deviceId, recordB64, updatedAtMs)
+        VALUES ('uid_alice', 'uid_bob', 1, 'sessionRecB64==', 1700000002000)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO conversations (
+          conversationId, peerUid, peerNameSnapshot, lastMessagePreview,
+          lastMessageAtMs, unreadCount, peerIdentityChanged, defaultExpiryMs
+        ) VALUES (
+          'uid_alice_uid_bob', 'uid_bob', 'Bob Karim', 'Salam alaikum',
+          1700000003000, 1, 0, 604800000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO messages (
+          messageId, conversationId, senderUid, recipientUid, bodyText,
+          mediaType, localMediaPath, deliveryStatus, sentAtMs, expiresAtMs, isRead, signalMsgType
+        ) VALUES (
+          'msg_1', 'uid_alice_uid_bob', 'uid_bob', 'uid_alice', 'Salam alaikum',
+          'image/jpeg', '/data/vault/img_1.jpg', 'delivered', 1700000003000, 1700604803000, 0, 3
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO pending_deletions (uid, phase, knownPeerUidsCsv, startedAtMs, lastError)
+        VALUES ('uid_alice', 'TOMBSTONE_PENDING', 'uid_bob,uid_carol', 1700000004000, 'network timeout')
+        """.trimIndent()
+      )
+      close()
+    }
+  }
+
+  @Test
+  fun `migrate 3 to 4 validates schema and preserves all key tables and rows`() = runTest {
+    val dbName = "migration_test_3_4.db"
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.deleteDatabase(dbName)
+
+    seedV3Database(dbName)
+
+    helper.runMigrationsAndValidate(dbName, 4, true, MIGRATION_3_4).close()
+
+    val migratedDb =
+      Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
+        .addMigrations(MIGRATION_3_4)
+        .allowMainThreadQueries()
+        .build()
+
+    try {
+      val identity = migratedDb.signalKeyDao().getIdentity("uid_alice")
+      assertNotNull(identity)
+      assertEquals("dev_alice_1", identity?.deviceId)
+      assertEquals(4242, identity?.registrationId)
+      assertEquals("idPubB64==", identity?.identityKeyPubB64)
+
+      val preKeys = migratedDb.signalKeyDao().getPreKeys("uid_alice", 2)
+      assertEquals(1, preKeys.size)
+      assertEquals(101, preKeys.single().keyId)
+      assertEquals("otkRec101==", preKeys.single().recordB64)
+
+      val sessions = migratedDb.signalSessionDao().getAllSessions("uid_alice")
+      assertEquals(1, sessions.size)
+      assertEquals("uid_bob", sessions.single().remoteName)
+      assertEquals(1, sessions.single().deviceId)
+      assertEquals("sessionRecB64==", sessions.single().recordB64)
+
+      val conversations = migratedDb.conversationDao().observeConversations().first()
+      assertEquals(1, conversations.size)
+      assertEquals("uid_alice_uid_bob", conversations.single().conversationId)
+      assertEquals("Bob Karim", conversations.single().peerNameSnapshot)
+      assertEquals(1, conversations.single().unreadCount)
+
+      val messages = migratedDb.messageDao().observeMessages("uid_alice_uid_bob").first()
+      assertEquals(1, messages.size)
+      assertEquals("msg_1", messages.single().messageId)
+      assertEquals("Salam alaikum", messages.single().bodyText)
+      assertEquals("image/jpeg", messages.single().mediaType)
+      assertEquals("/data/vault/img_1.jpg", messages.single().localMediaPath)
+
+      val pendingDeletion = migratedDb.pendingDeletionDao().getByUid("uid_alice")
+      assertNotNull(pendingDeletion)
+      assertEquals("TOMBSTONE_PENDING", pendingDeletion?.phase)
+      assertEquals("uid_bob,uid_carol", pendingDeletion?.knownPeerUidsCsv)
+    } finally {
+      migratedDb.close()
+      context.deleteDatabase(dbName)
+    }
+  }
+
+  @Test
+  fun `AmKaDatabaseProvider opens existing v3 vault at v4 via MIGRATION_3_4 without data loss`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val uid = "uid_alice"
+      val dbName = AmKaDatabaseProvider.dbNameForUid(uid)
+      context.deleteDatabase(dbName)
+
+      seedV3Database(dbName)
+
+      val tmpDir = createTempDirectory("amka_migration_provider").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val dataStore =
+        PreferenceDataStoreFactory.create(
+          scope = scope,
+          produceFile = { File(tmpDir, "prefs.preferences_pb") },
+        )
+      val prefsRepo = UserPreferencesRepository(dataStore)
+      val keyManager = KeystoreVaultKeyManager(prefsRepo, NoOpBackend())
+      val provider =
+        AmKaDatabaseProvider(
+          context = context,
+          keyManager = keyManager,
+          testHelperFactory = FrameworkSQLiteOpenHelperFactory(),
+        )
+
+      try {
+        val db = provider.getDatabaseForUser(uid)
+        assertEquals(4, db.openHelper.readableDatabase.version)
+        assertNotNull(db.signalKeyDao().getIdentity(uid))
+        assertEquals(1, db.signalSessionDao().getAllSessions(uid).size)
+        assertEquals(1, db.messageDao().observeMessages("uid_alice_uid_bob").first().size)
+        assertNotNull(db.pendingDeletionDao().getByUid(uid))
+      } finally {
+        provider.closeAndWipe(uid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `opening v3 database without MIGRATION_3_4 throws instead of wiping data`() {
+    val dbName = "migration_missing_throws.db"
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.deleteDatabase(dbName)
+
+    seedV3Database(dbName)
+
+    val unmigratedDb =
+      Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
+        .allowMainThreadQueries()
+        .build()
+
+    try {
+      val error = assertThrows(IllegalStateException::class.java) {
+        unmigratedDb.openHelper.writableDatabase
+      }
+      assertTrue(error.message.orEmpty().contains("Migration didn't properly handle") ||
+        error.message.orEmpty().contains("A migration from 3 to 4 was required but not found"))
+    } finally {
+      runCatching { unmigratedDb.close() }
+      context.deleteDatabase(dbName)
+    }
   }
 }
 ```
