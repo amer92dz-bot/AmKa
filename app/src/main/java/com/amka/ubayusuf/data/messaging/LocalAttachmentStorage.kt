@@ -333,6 +333,74 @@ class LocalAttachmentStorage(
       }
     }
 
+  suspend fun deleteUserAttachmentFile(
+    uid: String,
+    localMediaPath: String?,
+  ): Boolean =
+    withContext(Dispatchers.IO) {
+      if (uid.isBlank() || localMediaPath.isNullOrBlank()) return@withContext true
+      if (!isPathWithinUserMediaRoot(uid, localMediaPath)) return@withContext false
+      deleteAttachmentFile(localMediaPath)
+      !runCatching { File(localMediaPath).exists() }.getOrDefault(true)
+    }
+
+  suspend fun cleanupOrphanedMediaFiles(
+    uid: String,
+    referencedFilePaths: Set<String>,
+    protectedMessageIds: Set<String>,
+  ): Int =
+    withContext(Dispatchers.IO) {
+      if (uid.isBlank()) return@withContext 0
+      val root = userMediaRoot(uid)
+      if (!root.exists() || !root.isDirectory) return@withContext 0
+
+      val protectedDirNames = protectedMessageIds.map { sanitizePathSegment(it) }.toSet()
+      val canonicalReferenced =
+        referencedFilePaths
+          .mapNotNull { runCatching { File(it).canonicalPath }.getOrNull() }
+          .filter { isPathWithinUserMediaRoot(uid, it) }
+          .toSet()
+
+      var deletedCount = 0
+      val children = root.listFiles() ?: return@withContext 0
+      for (entry in children) {
+        if (entry.isDirectory) {
+          if (entry.name in protectedDirNames) continue
+          val nestedFiles = entry.listFiles().orEmpty()
+          for (file in nestedFiles) {
+            if (!file.isFile) continue
+            val canonical = runCatching { file.canonicalPath }.getOrNull() ?: continue
+            if (canonical !in canonicalReferenced && isPathWithinUserMediaRoot(uid, canonical)) {
+              if (runCatching { file.delete() }.getOrDefault(false)) {
+                deletedCount++
+              }
+            }
+          }
+          if (entry.listFiles().isNullOrEmpty()) {
+            runCatching { entry.delete() }
+          }
+        } else if (entry.isFile) {
+          val canonical = runCatching { entry.canonicalPath }.getOrNull() ?: continue
+          if (canonical !in canonicalReferenced && isPathWithinUserMediaRoot(uid, canonical)) {
+            if (runCatching { entry.delete() }.getOrDefault(false)) {
+              deletedCount++
+            }
+          }
+        }
+      }
+      deletedCount
+    }
+
+  fun isPathWithinUserMediaRoot(
+    uid: String,
+    localMediaPath: String,
+  ): Boolean =
+    runCatching {
+      val rootCanonical = userMediaRoot(uid).canonicalPath
+      val targetCanonical = File(localMediaPath).canonicalPath
+      targetCanonical.startsWith("$rootCanonical${File.separator}")
+    }.getOrDefault(false)
+
   suspend fun wipeUserMedia(uid: String) =
     withContext(Dispatchers.IO) {
       runCatching { userMediaRoot(uid).deleteRecursively() }

@@ -35,8 +35,21 @@ interface ConversationDao {
   @Query("SELECT * FROM conversations WHERE conversationId = :conversationId LIMIT 1")
   suspend fun getConversation(conversationId: String): ConversationEntity?
 
+  @Query("SELECT * FROM conversations")
+  suspend fun getAllConversationsOnce(): List<ConversationEntity>
+
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(conversation: ConversationEntity)
+
+  @Query(
+    "UPDATE conversations SET lastMessagePreview = :preview, lastMessageAtMs = :lastMessageAtMs, unreadCount = :unreadCount WHERE conversationId = :conversationId"
+  )
+  suspend fun updateConversationSummary(
+    conversationId: String,
+    preview: String,
+    lastMessageAtMs: Long,
+    unreadCount: Int,
+  )
 
   @Query("UPDATE conversations SET unreadCount = 0 WHERE conversationId = :conversationId")
   suspend fun markRead(conversationId: String)
@@ -72,6 +85,27 @@ interface MessageDao {
 
   @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND isRead = 0")
   suspend fun markConversationMessagesRead(conversationId: String)
+
+  @Query("SELECT * FROM messages WHERE expiresAtMs <= :nowMs")
+  suspend fun getExpiredMessages(nowMs: Long): List<MessageEntity>
+
+  @Query(
+    "SELECT DISTINCT localMediaPath FROM messages WHERE localMediaPath IS NOT NULL AND localMediaPath != ''"
+  )
+  suspend fun getAllReferencedMediaPaths(): List<String>
+
+  @Query("SELECT COUNT(*) FROM messages WHERE localMediaPath = :mediaPath")
+  suspend fun countMessagesReferencingMedia(mediaPath: String): Int
+
+  @Query(
+    "SELECT * FROM messages WHERE conversationId = :conversationId ORDER BY sentAtMs DESC LIMIT 1"
+  )
+  suspend fun getLatestMessageForConversation(conversationId: String): MessageEntity?
+
+  @Query(
+    "SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND senderUid != :selfUid AND isRead = 0"
+  )
+  suspend fun countUnreadInbound(conversationId: String, selfUid: String): Int
 
   @Query("DELETE FROM messages WHERE expiresAtMs <= :nowMs")
   suspend fun deleteExpired(nowMs: Long): Int
