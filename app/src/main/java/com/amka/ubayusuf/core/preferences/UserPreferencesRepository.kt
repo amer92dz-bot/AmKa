@@ -3,6 +3,7 @@ package com.amka.ubayusuf.core.preferences
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -48,6 +49,7 @@ data class UserPreferences(
   val lastUpdateCheckAtMs: Long = 0L,
   val snoozedUpdateVersionCode: Int = 0,
   val snoozedUpdateAtMs: Long = 0L,
+  val notificationPermissionPrompted: Boolean = false,
 )
 
 data class UserSecurityCredentials(
@@ -75,11 +77,13 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     val LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
     val SNOOZED_UPDATE_VERSION_CODE = intPreferencesKey("snoozed_update_version_code")
     val SNOOZED_UPDATE_AT_MS = longPreferencesKey("snoozed_update_at_ms")
+    val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
 
     fun wrappedDbKey(scope: String) = stringPreferencesKey("wrapped_db_key_$scope")
     fun wrappedDbIv(scope: String) = stringPreferencesKey("wrapped_db_iv_$scope")
     fun deviceId(scope: String) = stringPreferencesKey("device_id_$scope")
     fun localContacts(scope: String) = stringPreferencesKey("local_contacts_$scope")
+    fun notifiedRelayIds(scope: String) = stringPreferencesKey("notified_relay_ids_$scope")
   }
 
   private val jsonCodec = Json { ignoreUnknownKeys = true }
@@ -99,6 +103,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
         lastUpdateCheckAtMs = prefs[Keys.LAST_UPDATE_CHECK_AT_MS] ?: 0L,
         snoozedUpdateVersionCode = prefs[Keys.SNOOZED_UPDATE_VERSION_CODE] ?: 0,
         snoozedUpdateAtMs = prefs[Keys.SNOOZED_UPDATE_AT_MS] ?: 0L,
+        notificationPermissionPrompted = prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
       )
     }
 
@@ -153,6 +158,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it.remove(Keys.wrappedDbIv(scope))
       it.remove(Keys.deviceId(scope))
       it.remove(Keys.localContacts(scope))
+      it.remove(Keys.notifiedRelayIds(scope))
     }
   }
 
@@ -203,5 +209,35 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it[Keys.SNOOZED_UPDATE_VERSION_CODE] = versionCode
       it[Keys.SNOOZED_UPDATE_AT_MS] = timestampMs
     }
+  }
+
+  suspend fun setNotificationPermissionPrompted(prompted: Boolean = true) {
+    dataStore.edit { it[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted }
+  }
+
+  suspend fun getNotifiedRelayIds(uid: String): Set<String> {
+    val key = Keys.notifiedRelayIds(vaultScopeForUid(uid))
+    return decodeStringList(dataStore.data.first()[key]).toSet()
+  }
+
+  suspend fun recordNotifiedRelayIds(uid: String, newMessageIds: Collection<String>, maxRetained: Int = 100) {
+    if (newMessageIds.isEmpty()) return
+    val key = Keys.notifiedRelayIds(vaultScopeForUid(uid))
+    dataStore.edit { prefs ->
+      val existing = decodeStringList(prefs[key])
+      val merged = (existing + newMessageIds).distinct().takeLast(maxRetained)
+      prefs[key] = jsonCodec.encodeToString(merged)
+    }
+  }
+
+  suspend fun clearNotifiedRelayIds(uid: String) {
+    val key = Keys.notifiedRelayIds(vaultScopeForUid(uid))
+    dataStore.edit { it.remove(key) }
+  }
+
+  private fun decodeStringList(raw: String?): List<String> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return runCatching { jsonCodec.decodeFromString<List<String>>(raw) }
+      .getOrDefault(emptyList())
   }
 }

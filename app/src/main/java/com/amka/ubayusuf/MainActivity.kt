@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
 import com.amka.ubayusuf.data.auth.AccountGateState
+import com.amka.ubayusuf.notifications.InboundNotificationScheduler
 import com.amka.ubayusuf.ui.AppUiState
 import com.amka.ubayusuf.ui.AppViewModel
 import com.amka.ubayusuf.ui.auth.AuthScreen
@@ -51,6 +52,12 @@ class MainActivity : ComponentActivity() {
               isAppForegroundFlow = container.isAppForeground,
               attachmentStorage = container.localAttachmentStorage,
               updateRepo = container.appUpdateRepository,
+              onScheduleBackgroundNotifications = { uid ->
+                InboundNotificationScheduler.scheduleForApprovedUser(applicationContext, uid)
+              },
+              onCancelBackgroundNotifications = {
+                InboundNotificationScheduler.cancelAll(applicationContext)
+              },
             )
         )
       val uiState by appViewModel.uiState.collectAsStateWithLifecycle()
@@ -111,6 +118,9 @@ class MainActivity : ComponentActivity() {
               onRetryInstallAfterPermission = {
                 appViewModel.retryInstallAfterPermission(this@MainActivity)
               },
+              onMarkNotificationPermissionPrompted = {
+                appViewModel.markNotificationPermissionPrompted()
+              },
             )
           }
         }
@@ -157,6 +167,7 @@ fun AmKaRootContent(
   onCancelUpdateDownload: () -> Unit = {},
   onOpenUnknownSourcesSettings: () -> Unit = {},
   onRetryInstallAfterPermission: () -> Unit = {},
+  onMarkNotificationPermissionPrompted: () -> Unit = {},
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -235,6 +246,8 @@ fun AmKaRootContent(
             onCancelUpdateDownload = onCancelUpdateDownload,
             onOpenUnknownSourcesSettings = onOpenUnknownSourcesSettings,
             onRetryInstallAfterPermission = onRetryInstallAfterPermission,
+            shouldPromptNotificationPermission = !uiState.preferences.notificationPermissionPrompted,
+            onNotificationPermissionPrompted = onMarkNotificationPermissionPrompted,
           )
         }
       }

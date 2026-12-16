@@ -201,4 +201,16 @@
     <string name="update_error_package_mismatch">حزمة التحديث تخص تطبيقاً مختلفاً.</string>
     <string name="update_error_signing_mismatch">تعذّر التحديث المباشر: حزمة APK المنزّلة موقّعة بمفتاح مختلف عن التطبيق المثبّت حالياً.</string>
     <string name="update_error_install_launch">تعذّر فتح مثبّت النظام على هذا الجهاز.</string>
+
+    <!-- Background Notifications (E2EE-Safe) -->
+    <string name="notif_channel_messages_name">الرسائل المشفّرة</string>
+    <string name="notif_channel_messages_desc">إشعارك عند توفّر رسائل عائلية مشفّرة جديدة للاستلام.</string>
+    <string name="notif_new_message_title">AmKa</string>
+    <string name="notif_new_message_body">رسالة جديدة</string>
+    <string name="notif_new_messages_body">%1$d رسائل جديدة</string>
+    <string name="notif_permission_rationale_title">تفعيل إشعارات الرسائل</string>
+    <string name="notif_permission_rationale_body">اسمح لتطبيق AmKa بتنبيهك عند وصول رسائل مشفّرة جديدة أثناء إغلاق التطبيق. يظل محتوى الرسائل خاصاً ولا يظهر في الإشعارات.</string>
+    <string name="notif_permission_enable">سماح</string>
+    <string name="notif_permission_open_settings">الإعدادات</string>
+    <string name="notif_permission_dismiss">لاحقاً</string>
 </resources>

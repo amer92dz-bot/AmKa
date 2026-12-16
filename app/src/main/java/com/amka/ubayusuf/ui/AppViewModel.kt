@@ -127,6 +127,8 @@ class AppViewModel(
   private val isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
   private val attachmentStorage: LocalAttachmentStorage? = null,
   private val updateRepo: AppUpdateRepository? = null,
+  private val onScheduleBackgroundNotifications: (String) -> Unit = {},
+  private val onCancelBackgroundNotifications: () -> Unit = {},
 ) : ViewModel() {
 
   private val feedback = MutableStateFlow(FeedbackState())
@@ -176,14 +178,18 @@ class AppViewModel(
         .distinctUntilChanged()
         .collect { approvedUid ->
           if (approvedUid == null) {
+            onCancelBackgroundNotifications()
             autoUpdateCheckedUid = null
             updateDownloadJob?.cancel()
             updateDownloadJob = null
             showUpdateDialogFlow.value = false
             updateInstallStateFlow.value = AppUpdateInstallState.Idle
-          } else if (autoUpdateCheckedUid != approvedUid) {
-            autoUpdateCheckedUid = approvedUid
-            checkForUpdates(manual = false)
+          } else {
+            onScheduleBackgroundNotifications(approvedUid)
+            if (autoUpdateCheckedUid != approvedUid) {
+              autoUpdateCheckedUid = approvedUid
+              checkForUpdates(manual = false)
+            }
           }
         }
     }
@@ -536,9 +542,14 @@ class AppViewModel(
     runAction(successMessage = successMsg) { authRepo.sendPasswordReset(email) }
   }
 
+  fun markNotificationPermissionPrompted() {
+    viewModelScope.launch { prefsRepo.setNotificationPermissionPrompted(true) }
+  }
+
   fun signOut() {
     viewModelScope.launch {
       feedback.value = FeedbackState(isBusy = true)
+      onCancelBackgroundNotifications()
       clearTypingIndicator()
       pendingAttachmentDraft.value = null
       contactLookupStateFlow.value = ContactLookupUiState.Idle
@@ -568,6 +579,7 @@ class AppViewModel(
         uiState.value.conversations.map { it.peerUid } +
         uiState.value.familyOverviews.map { it.profile.uid })
         .distinct()
+    onCancelBackgroundNotifications()
     chatRepo.stopSync()
     runAction { authRepo.deleteCurrentAccount(peers) }
   }
@@ -972,17 +984,21 @@ class AppViewModel(
       isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
       attachmentStorage: LocalAttachmentStorage? = null,
       updateRepo: AppUpdateRepository? = null,
+      onScheduleBackgroundNotifications: (String) -> Unit = {},
+      onCancelBackgroundNotifications: () -> Unit = {},
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
           return AppViewModel(
-            prefsRepo,
-            authRepo,
-            chatRepo,
-            isAppForegroundFlow,
-            attachmentStorage,
-            updateRepo,
+            prefsRepo = prefsRepo,
+            authRepo = authRepo,
+            chatRepo = chatRepo,
+            isAppForegroundFlow = isAppForegroundFlow,
+            attachmentStorage = attachmentStorage,
+            updateRepo = updateRepo,
+            onScheduleBackgroundNotifications = onScheduleBackgroundNotifications,
+            onCancelBackgroundNotifications = onCancelBackgroundNotifications,
           ) as T
         }
       }

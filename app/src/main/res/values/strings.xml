@@ -201,4 +201,16 @@
     <string name="update_error_package_mismatch">Downloaded APK belongs to a different application ID.</string>
     <string name="update_error_signing_mismatch">In-place update blocked: the downloaded APK is signed with a different key than the installed app.</string>
     <string name="update_error_install_launch">Could not launch the system installer on this device.</string>
+
+    <!-- Background Notifications (E2EE-Safe) -->
+    <string name="notif_channel_messages_name">Encrypted Messages</string>
+    <string name="notif_channel_messages_desc">Notifies you when new encrypted family messages are ready to receive.</string>
+    <string name="notif_new_message_title">AmKa</string>
+    <string name="notif_new_message_body">New message</string>
+    <string name="notif_new_messages_body">%1$d new messages</string>
+    <string name="notif_permission_rationale_title">Enable message notifications</string>
+    <string name="notif_permission_rationale_body">Allow AmKa to alert you when new encrypted messages arrive while the app is closed. Message contents stay private.</string>
+    <string name="notif_permission_enable">Allow</string>
+    <string name="notif_permission_open_settings">Settings</string>
+    <string name="notif_permission_dismiss">Later</string>
 </resources>

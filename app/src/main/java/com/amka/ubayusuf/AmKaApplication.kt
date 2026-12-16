@@ -11,6 +11,7 @@ import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
 import com.amka.ubayusuf.data.auth.AccountDeletionCoordinator
 import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
+import com.amka.ubayusuf.notifications.InboundNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,6 +79,7 @@ class AmKaApplication : Application() {
     super.onCreate()
     container = AppContainer(this)
     container.firebaseSparkProvider.initializeDefaultInstances()
+    InboundNotificationHelper.ensureMessageNotificationChannel(this)
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         private var startedActivities = 0
@@ -90,6 +92,7 @@ class AmKaApplication : Application() {
           isChangingConfigurations = false
           if (++startedActivities == 1 && !wasChanging) {
             container.setAppForeground(true)
+            InboundNotificationHelper.clearInboundNotifications(this@AmKaApplication)
             applicationScope.launch {
               container.appUpdateRepository.cleanupLaunchedApkIfReturned()
             }

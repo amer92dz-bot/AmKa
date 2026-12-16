@@ -1,6 +1,13 @@
 package com.amka.ubayusuf.ui.shell
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -10,12 +17,16 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +38,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,10 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -121,11 +135,38 @@ fun MainShellScreen(
   onCancelUpdateDownload: () -> Unit = {},
   onOpenUnknownSourcesSettings: () -> Unit = {},
   onRetryInstallAfterPermission: () -> Unit = {},
+  shouldPromptNotificationPermission: Boolean = false,
+  onNotificationPermissionPrompted: () -> Unit = {},
 ) {
+  val context = LocalContext.current
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val snackbarHostState = remember { SnackbarHostState() }
   var selectedTab by rememberSaveable { mutableStateOf(ShellTab.CHATS) }
+  var hasNotificationPermission by remember {
+    mutableStateOf(
+      Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+          PackageManager.PERMISSION_GRANTED
+    )
+  }
+  var showNotificationRationale by rememberSaveable { mutableStateOf(false) }
+
+  val notificationPermissionLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+      hasNotificationPermission = granted
+      showNotificationRationale = !granted
+    }
+
+  LaunchedEffect(shouldPromptNotificationPermission, hasNotificationPermission) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      shouldPromptNotificationPermission &&
+      !hasNotificationPermission
+    ) {
+      onNotificationPermissionPrompted()
+      notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
 
   val visibleTabs =
     remember(isAdmin) {
@@ -229,6 +270,69 @@ fun MainShellScreen(
         }
 
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            showNotificationRationale &&
+            !hasNotificationPermission
+          ) {
+            ElevatedCard(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 16.dp, vertical = 8.dp)
+                  .testTag("notif_permission_rationale_card"),
+            ) {
+              Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.NotificationsActive,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                  Text(
+                    text = stringResource(R.string.notif_permission_rationale_title),
+                    style = MaterialTheme.typography.titleSmall,
+                  )
+                }
+                Text(
+                  text = stringResource(R.string.notif_permission_rationale_body),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.End,
+                ) {
+                  TextButton(
+                    onClick = { showNotificationRationale = false },
+                    modifier =
+                      Modifier.heightIn(min = 48.dp).testTag("notif_permission_dismiss_button"),
+                  ) {
+                    Text(stringResource(R.string.notif_permission_dismiss))
+                  }
+                  Button(
+                    onClick = {
+                      showNotificationRationale = false
+                      val intent =
+                        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        }
+                      runCatching { context.startActivity(intent) }
+                    },
+                    modifier =
+                      Modifier.heightIn(min = 48.dp).testTag("notif_permission_enable_button"),
+                  ) {
+                    Text(stringResource(R.string.notif_permission_open_settings))
+                  }
+                }
+              }
+            }
+          }
+
           unackedAlerts.firstOrNull()?.let { alert ->
             Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
               NewDeviceAlertBanner(alert = alert, onAcknowledge = onAcknowledgeAlert)

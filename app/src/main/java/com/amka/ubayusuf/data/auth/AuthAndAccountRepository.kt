@@ -402,7 +402,12 @@ class AuthAndAccountRepository(
 
   suspend fun signOut() {
     withContext(NonCancellable) {
+      val currentUid = sparkProvider.auth?.currentUser?.uid
       markPresenceOfflineBeforeSignOut()
+      runCatching { com.amka.ubayusuf.notifications.InboundNotificationScheduler.cancelAll(appContext) }
+      if (!currentUid.isNullOrBlank()) {
+        runCatching { prefsRepo.clearNotifiedRelayIds(currentUid) }
+      }
       runCatching { sparkProvider.auth?.signOut() }
       runCatching { gatePort?.signOut() }
       credentialAuthHelper.clearCredentialState(appContext)
