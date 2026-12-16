@@ -4,8 +4,7 @@ on:
   push:
     branches: [main, master]
     paths-ignore:
-      - 'docs/ALL_CODE.md'
-      - 'docs/code/**'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
@@ -248,9 +247,13 @@ jobs:
               mode = "split"
 
           total_generated_bytes = sum(sz for _, sz in generated_files)
+          repo_slug = os.environ.get("GITHUB_REPOSITORY", "<owner>/<repo>")
+          raw_url = f"https://raw.githubusercontent.com/{repo_slug}/code-bundle/docs/ALL_CODE.md"
           summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
           summary_lines = [
               "### AmKa Source Code Bundle",
+              "- **Target branch:** `code-bundle` (`main` untouched)",
+              f"- **Raw URL:** `{raw_url}`",
               f"- **Mode:** `{mode}`",
               f"- **Total files bundled:** `{len(selected)}`",
               f"- **Total source bytes:** `{total_source_bytes}`",
@@ -267,17 +270,31 @@ jobs:
                   sf.write("\n".join(summary_lines) + "\n")
           PY
 
-      - name: Commit and push updated bundle
+      - name: Publish bundle to code-bundle branch
         run: |
+          STAGE_DIR="$(mktemp -d)"
+          mkdir -p "${STAGE_DIR}/docs"
+          cp docs/ALL_CODE.md "${STAGE_DIR}/docs/ALL_CODE.md"
+          if [ -d docs/code ]; then
+            cp -R docs/code "${STAGE_DIR}/docs/code"
+          fi
+
+          git checkout --orphan code-bundle
+          git rm -rf --ignore-unmatch --quiet .
+          git clean -fd --quiet
+
+          mkdir -p docs
+          cp "${STAGE_DIR}/docs/ALL_CODE.md" docs/ALL_CODE.md
+          if [ -d "${STAGE_DIR}/docs/code" ]; then
+            cp -R "${STAGE_DIR}/docs/code" docs/code
+          fi
+          rm -rf "${STAGE_DIR}"
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -- docs/ALL_CODE.md
-          if git ls-files --error-unmatch docs/code >/dev/null 2>&1 || [ -d docs/code ]; then
-            git add -A -- docs/code
-          fi
-          if git diff --cached --quiet; then
-            echo "No changes in docs/ALL_CODE.md; skipping commit."
-            exit 0
+          if [ -d docs/code ]; then
+            git add -- docs/code
           fi
           git commit -m "chore: regenerate code bundle [skip ci]"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push --force origin HEAD:refs/heads/code-bundle
