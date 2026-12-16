@@ -23,13 +23,40 @@ android {
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
+  val legacyStorePassword = System.getenv("STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+  val legacyKeystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+  val legacyKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+  val useLegacyReleaseSigning = legacyStorePassword != null
+
+  val releaseKeystorePath =
+    System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+      ?: "${rootDir}/release.keystore"
+  val releaseKeystoreFile = file(releaseKeystorePath)
+  val releaseStorePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+  val releaseKeyAlias =
+    System.getenv("RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "amka-release"
+  val releaseKeyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+
+  val hasValidReleaseSigning =
+    if (useLegacyReleaseSigning) {
+      file(legacyKeystorePath).exists() && legacyKeyPassword != null
+    } else {
+      releaseKeystoreFile.exists() && releaseStorePassword != null && releaseKeyPassword != null
+    }
+
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      if (useLegacyReleaseSigning) {
+        storeFile = file(legacyKeystorePath)
+        storePassword = legacyStorePassword
+        keyAlias = "upload"
+        keyPassword = legacyKeyPassword
+      } else if (hasValidReleaseSigning) {
+        storeFile = releaseKeystoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -42,7 +69,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -57,6 +85,25 @@ android {
       }
     }
   }
+
+  val releaseSigningErrorMessage =
+    "Release signing is not configured. Provide an existing keystore at RELEASE_KEYSTORE_PATH " +
+      "(default: release.keystore) and non-empty RELEASE_KEYSTORE_PASSWORD, RELEASE_KEY_ALIAS, " +
+      "and RELEASE_KEY_PASSWORD environment variables."
+  tasks
+    .matching {
+      it.name == "preReleaseBuild" ||
+        it.name == "validateSigningRelease" ||
+        it.name == "assembleRelease" ||
+        it.name == "bundleRelease"
+    }
+    .configureEach {
+      doFirst {
+        if (!hasValidReleaseSigning) {
+          throw GradleException(releaseSigningErrorMessage)
+        }
+      }
+    }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
