@@ -1,7 +1,7 @@
 # AmKa — Full Code Bundle
-Generated at: 2026-12-16T07:19:11Z
-Commit: a90801b
-Files: 87
+Generated at: 2026-12-16T07:42:14Z
+Commit: 6312943
+Files: 88
 
 ## Table of Contents
 - .github/README_CI.md
@@ -80,6 +80,7 @@ Files: 87
 - app/src/test/java/com/amka/ubayusuf/ui/AmKaAvatarAndThemeRobolectricTest.kt
 - app/src/test/java/com/amka/ubayusuf/ui/AmKaChatUiRobolectricTest.kt
 - app/src/test/java/com/amka/ubayusuf/ui/AmKaGlobalFontAuditRobolectricTest.kt
+- app/src/test/java/com/amka/ubayusuf/ui/AmKaLocalIdentityRecoveryRobolectricTest.kt
 - app/src/test/java/com/amka/ubayusuf/ui/AmKaPresenceAndTypingRobolectricTest.kt
 - app/src/test/java/com/amka/ubayusuf/ui/AmKaUiFoundationRobolectricTest.kt
 - build.gradle.kts
@@ -2381,6 +2382,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
@@ -2430,6 +2432,7 @@ class MainActivity : ComponentActivity() {
               onSignInGoogle = { appViewModel.signInWithGoogle(this@MainActivity) },
               onCompleteProfile = appViewModel::completePendingProfile,
               onReclaimDevice = appViewModel::reclaimDevice,
+              onReinitializeEncryptionKeys = appViewModel::reinitializeEncryptionKeys,
               onForgotPassword = { email ->
                 appViewModel.sendPasswordReset(
                   email = email,
@@ -2488,6 +2491,7 @@ fun AmKaRootContent(
   onSignInGoogle: () -> Unit,
   onCompleteProfile: (String, String, String, String) -> Unit,
   onReclaimDevice: () -> Unit,
+  onReinitializeEncryptionKeys: () -> Unit = {},
   onForgotPassword: (String) -> Unit,
   onSignOut: () -> Unit,
   onAcknowledgeAlert: (String) -> Unit,
@@ -2516,6 +2520,9 @@ fun AmKaRootContent(
   onOpenUnknownSourcesSettings: () -> Unit = {},
   onRetryInstallAfterPermission: () -> Unit = {},
 ) {
+  val resolvedErrorMessage =
+    uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
+
   when (val gate = uiState.gateState) {
     is AccountGateState.Approved -> {
       key(gate.profile.uid) {
@@ -2531,7 +2538,7 @@ fun AmKaRootContent(
             messages = activeConv.messages,
             safetyNumberInfo = activeConv.safetyNumberInfo,
             isBusy = uiState.isBusy,
-            errorMessage = uiState.errorMessage,
+            errorMessage = resolvedErrorMessage,
             onBack = onCloseConversation,
             onSendMessage = onSendMessage,
             onDraftChanged = onDraftChanged,
@@ -2564,7 +2571,7 @@ fun AmKaRootContent(
             themeMode = uiState.preferences.themeMode,
             language = uiState.preferences.language,
             isBusy = uiState.isBusy,
-            errorMessage = uiState.errorMessage,
+            errorMessage = resolvedErrorMessage,
             statusMessage = uiState.statusMessage,
             onAcknowledgeAlert = onAcknowledgeAlert,
             onSelectTheme = onSelectTheme,
@@ -2609,7 +2616,7 @@ fun AmKaRootContent(
               AuthScreen(
                 isFirebaseConfigured = uiState.isFirebaseConfigured,
                 isBusy = uiState.isBusy,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
                 statusMessage = uiState.statusMessage,
                 currentTheme = uiState.preferences.themeMode,
                 currentLanguage = uiState.preferences.language,
@@ -2629,7 +2636,7 @@ fun AmKaRootContent(
                 suggestedLastName = gate.suggestedLastName,
                 email = gate.email,
                 isBusy = uiState.isBusy,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
                 onSubmit = onCompleteProfile,
                 onSignOut = onSignOut,
               )
@@ -2641,7 +2648,24 @@ fun AmKaRootContent(
                 memberName = gate.profile.fullName,
                 bindingSeq = gate.bindingSeq,
                 onPrimaryAction = onReclaimDevice,
-                errorMessage = uiState.errorMessage,
+                errorMessage = resolvedErrorMessage,
+                isBusy = uiState.isBusy,
+                onSignOut = onSignOut,
+                uid = gate.profile.uid,
+                firstName = gate.profile.firstName,
+                photoUrl = gate.profile.photoUrl,
+              )
+            }
+
+            is AccountGateState.NeedsLocalIdentityRecovery -> {
+              GateStatusScreen(
+                kind = GateScreenKind.LOCAL_IDENTITY_RECOVERY,
+                memberName = gate.profile.fullName,
+                unackedAlerts = gate.unackedAlerts,
+                onAcknowledgeAlert = onAcknowledgeAlert,
+                onPrimaryAction = onReinitializeEncryptionKeys,
+                errorMessage = resolvedErrorMessage,
+                isBusy = uiState.isBusy,
                 onSignOut = onSignOut,
                 uid = gate.profile.uid,
                 firstName = gate.profile.firstName,
@@ -4683,12 +4707,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
@@ -4717,6 +4746,15 @@ sealed interface AccountGateState {
   data class Rejected(val profile: UserProfileDoc) : AccountGateState
   data class Suspended(val profile: UserProfileDoc) : AccountGateState
   data class DeletedTombstoned(val uid: String) : AccountGateState
+  data class NeedsLocalIdentityRecovery(
+    val profile: UserProfileDoc,
+    val isAdmin: Boolean,
+    val securityState: SecurityStateDoc?,
+    val unackedAlerts: List<SecurityAlertDoc>,
+    val activeDeviceId: String,
+    val localVaultCorrupted: Boolean = false,
+  ) : AccountGateState
+
   data class Approved(
     val profile: UserProfileDoc,
     val isAdmin: Boolean,
@@ -4727,6 +4765,36 @@ sealed interface AccountGateState {
 
   data class Error(val message: String) : AccountGateState
 }
+
+enum class LocalIdentityHealth {
+  READY,
+  MISSING_IDENTITY,
+  VAULT_UNAVAILABLE,
+}
+
+interface AccountGatePort {
+  val authUidFlow: Flow<String?>
+  fun currentUid(): String?
+  fun currentUserDisplayName(): String?
+  fun currentUserEmail(): String?
+  fun observeUserDoc(uid: String): Flow<AmKaResult<UserProfileDoc?>>
+  fun observeSecurityState(uid: String): Flow<AmKaResult<SecurityStateDoc?>>
+  fun observeAdminStatus(uid: String): Flow<Boolean>
+  fun observeUnackedAlerts(uid: String): Flow<List<SecurityAlertDoc>>
+  suspend fun performIdentityAndDeviceReinitialization(
+    uid: String,
+    localDeviceId: String,
+  ): AmKaResult<Unit>
+
+  suspend fun signOut() {}
+}
+
+private data class GateRemoteTuple(
+  val userRes: AmKaResult<UserProfileDoc?>,
+  val secRes: AmKaResult<SecurityStateDoc?>,
+  val isAdmin: Boolean,
+  val alerts: List<SecurityAlertDoc>,
+)
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class AuthAndAccountRepository(
@@ -4739,54 +4807,87 @@ class AuthAndAccountRepository(
   private val deletionCoordinator: AccountDeletionCoordinator,
   private val usernameDirectoryPort: UsernameDirectoryPort =
     FirestoreUsernameDirectoryPort { sparkProvider.firestore },
+  private val gatePort: AccountGatePort? = null,
 ) {
 
   val isFirebaseConfigured: Boolean
     get() = sparkProvider.isConfigured
 
+  private val _localIdentityRefreshTrigger = MutableStateFlow(0L)
+  val localIdentityRefreshTrigger: StateFlow<Long> = _localIdentityRefreshTrigger.asStateFlow()
+
+  fun notifyLocalIdentityChanged() {
+    _localIdentityRefreshTrigger.update { it + 1L }
+  }
+
   val authUidFlow: Flow<String?> =
-    callbackFlow {
-      val auth = sparkProvider.auth
-      if (auth == null) {
-        trySend(null)
-        awaitClose {}
-        return@callbackFlow
+    gatePort?.authUidFlow
+      ?: callbackFlow {
+        val auth = sparkProvider.auth
+        if (auth == null) {
+          trySend(null)
+          awaitClose {}
+          return@callbackFlow
+        }
+        val listener = FirebaseAuth.AuthStateListener { fa -> trySend(fa.currentUser?.uid) }
+        auth.addAuthStateListener(listener)
+        trySend(auth.currentUser?.uid)
+        awaitClose { auth.removeAuthStateListener(listener) }
       }
-      val listener = FirebaseAuth.AuthStateListener { fa -> trySend(fa.currentUser?.uid) }
-      auth.addAuthStateListener(listener)
-      trySend(auth.currentUser?.uid)
-      awaitClose { auth.removeAuthStateListener(listener) }
-    }
 
   fun observeGateState(): Flow<AccountGateState> =
     authUidFlow.flatMapLatest { uid ->
       val db = sparkProvider.firestore
-      if (uid == null || db == null) {
+      if (uid == null || (gatePort == null && db == null)) {
         flowOf(AccountGateState.Unauthenticated)
       } else {
-        val localDeviceIdFlow = flow { emit(getOrCreateLocalDeviceId(uid)) }
+        val localStateFlow =
+          localIdentityRefreshTrigger.map {
+            val localDeviceId = getOrCreateLocalDeviceId(uid)
+            val identityHealth = checkLocalIdentityHealth(uid)
+            localDeviceId to identityHealth
+          }
+        val remoteFlow =
+          combine(
+            gatePort?.observeUserDoc(uid) ?: observeUserDoc(db!!, uid),
+            gatePort?.observeSecurityState(uid) ?: observeSecurityState(db!!, uid),
+            gatePort?.observeAdminStatus(uid) ?: observeAdminStatus(db!!, uid),
+            gatePort?.observeUnackedAlerts(uid) ?: observeUnackedAlerts(db!!, uid),
+          ) { userRes, secRes, isAdmin, alerts ->
+            GateRemoteTuple(userRes, secRes, isAdmin, alerts)
+          }
         combine(
-          observeUserDoc(db, uid),
-          observeSecurityState(db, uid),
-          observeAdminStatus(db, uid),
-          observeUnackedAlerts(db, uid),
-          localDeviceIdFlow,
-        ) { userRes, secRes, isAdmin, alerts, localDeviceId ->
+          remoteFlow,
+          prefsRepo.preferences.map { it.pendingDeletionUid }.distinctUntilChanged(),
+          localStateFlow,
+        ) { remote, pendingDeletionUid, (localDeviceId, identityHealth) ->
+          val userRes = remote.userRes
+          val secRes = remote.secRes
+          val isAdmin = remote.isAdmin
+          val alerts = remote.alerts
+
           if (secRes is AmKaResult.Error && userRes is AmKaResult.Error) {
             return@combine AccountGateState.Error(userRes.message)
           }
           val user = (userRes as? AmKaResult.Success)?.data
           val sec = (secRes as? AmKaResult.Success)?.data
 
-          if (sec?.accountDeleted == true || user?.status == UserProfileDoc.STATUS_DELETED) {
+          if (
+            pendingDeletionUid == uid ||
+              sec?.accountDeleted == true ||
+              user?.status == UserProfileDoc.STATUS_DELETED
+          ) {
             return@combine AccountGateState.DeletedTombstoned(uid)
           }
           if (user == null) {
-            val firebaseUser = sparkProvider.auth?.currentUser
-            val (first, last) = splitDisplayName(firebaseUser?.displayName)
+            val displayName =
+              gatePort?.currentUserDisplayName() ?: sparkProvider.auth?.currentUser?.displayName
+            val email =
+              gatePort?.currentUserEmail() ?: sparkProvider.auth?.currentUser?.email.orEmpty()
+            val (first, last) = splitDisplayName(displayName)
             return@combine AccountGateState.NeedsProfileCompletion(
               uid = uid,
-              email = firebaseUser?.email.orEmpty(),
+              email = email,
               suggestedFirstName = first,
               suggestedLastName = last,
             )
@@ -4803,14 +4904,27 @@ class AuthAndAccountRepository(
               AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
             UserProfileDoc.STATUS_REJECTED -> AccountGateState.Rejected(profile = user)
             UserProfileDoc.STATUS_SUSPENDED -> AccountGateState.Suspended(profile = user)
-            UserProfileDoc.STATUS_APPROVED ->
-              AccountGateState.Approved(
-                profile = user,
-                isAdmin = isAdmin,
-                securityState = sec,
-                unackedAlerts = alerts,
-                activeDeviceId = localDeviceId,
-              )
+            UserProfileDoc.STATUS_APPROVED -> {
+              val secMissingDevice = sec != null && sec.activeDeviceId.isBlank()
+              if (identityHealth != LocalIdentityHealth.READY || secMissingDevice) {
+                AccountGateState.NeedsLocalIdentityRecovery(
+                  profile = user,
+                  isAdmin = isAdmin,
+                  securityState = sec,
+                  unackedAlerts = alerts,
+                  activeDeviceId = localDeviceId,
+                  localVaultCorrupted = identityHealth == LocalIdentityHealth.VAULT_UNAVAILABLE,
+                )
+              } else {
+                AccountGateState.Approved(
+                  profile = user,
+                  isAdmin = isAdmin,
+                  securityState = sec,
+                  unackedAlerts = alerts,
+                  activeDeviceId = localDeviceId,
+                )
+              }
+            }
             else -> AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
           }
         }
@@ -4882,6 +4996,38 @@ class AuthAndAccountRepository(
     return ensureIdentityAndDeviceBinding(user, firstName = null, lastName = null, username = null, phone = "")
   }
 
+  suspend fun reinitializeLocalEncryptionKeys(): AmKaResult<Unit> {
+    if (gatePort != null) {
+      val uid = gatePort.currentUid() ?: return AmKaResult.Error("Not signed in.")
+      val localDeviceId = getOrCreateLocalDeviceId(uid)
+      val res = gatePort.performIdentityAndDeviceReinitialization(uid, localDeviceId)
+      if (res is AmKaResult.Success) {
+        notifyLocalIdentityChanged()
+      }
+      return res
+    }
+    return reclaimDeviceForCurrentAccount()
+  }
+
+  suspend fun checkLocalIdentityHealth(uid: String): LocalIdentityHealth =
+    withContext(Dispatchers.IO) {
+      val identity =
+        runCatching {
+          databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid)
+        }.getOrElse {
+          return@withContext LocalIdentityHealth.VAULT_UNAVAILABLE
+        }
+      if (
+        identity == null ||
+          identity.identityKeyPairB64.isBlank() ||
+          identity.identityKeyPubB64.isBlank()
+      ) {
+        LocalIdentityHealth.MISSING_IDENTITY
+      } else {
+        LocalIdentityHealth.READY
+      }
+    }
+
   suspend fun completePendingProfile(
     firstName: String,
     lastName: String,
@@ -4933,6 +5079,7 @@ class AuthAndAccountRepository(
     withContext(NonCancellable) {
       markPresenceOfflineBeforeSignOut()
       runCatching { sparkProvider.auth?.signOut() }
+      runCatching { gatePort?.signOut() }
       credentialAuthHelper.clearCredentialState(appContext)
       databaseProvider.closeSession()
     }
@@ -5432,7 +5579,8 @@ class AuthAndAccountRepository(
         if (sec?.accountDeleted == true) {
           return AmKaResult.Error("This account was permanently deleted and cannot be reactivated.")
         }
-        val localIdentity = databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid)
+        val localIdentity =
+          runCatching { databaseProvider.getDatabaseForUser(uid).signalKeyDao().getIdentity(uid) }.getOrNull()
         val needsDeviceRotation =
           sec != null && (sec.activeDeviceId != localDeviceId || localIdentity == null)
         if (sec != null && needsDeviceRotation && userSnap.exists()) {
@@ -5521,6 +5669,7 @@ class AuthAndAccountRepository(
       batch1.commit().await()
 
       commitPrivateInfoAndPreKeys(db, user, phone, bundle)
+      notifyLocalIdentityChanged()
       AmKaResult.Success(Unit)
     } catch (e: Exception) {
       if (e is FirebaseFirestoreException && e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && username != null) {
@@ -5592,7 +5741,7 @@ class AuthAndAccountRepository(
     // Generate a fresh distinct deviceId if local signal identity was wiped (e.g., reinstall) so rules accept activeDeviceId != existing().activeDeviceId.
     val effectiveNewDeviceId =
       if (newDeviceId == sec.activeDeviceId) {
-        signalIdentityManager.generateDeviceId().also { prefsRepo.saveDeviceId(uid, it) }
+        signalIdentityManager.generateDeviceId()
       } else newDeviceId
 
     val nextSeq = sec.bindingSeq + 1L
@@ -5600,8 +5749,9 @@ class AuthAndAccountRepository(
     val deviceLabel = buildDeviceLabel()
     val alertId = "alert_$nextSeq"
     val bundle = signalIdentityManager.generateIdentityAndPreKeys(keyVersion = nextKeyVersion)
-    saveLocalSignalMaterial(uid, effectiveNewDeviceId, bundle)
 
+    // Commit Firestore rotation FIRST so a PERMISSION_DENIED (e.g., stale auth_time > 300s) never leaves
+    // local SQLCipher out-of-sync with remote /securityState and /keyBundles.
     val batch1 = db.batch()
     batch1.update(
       db.collection("securityState").document(uid),
@@ -5655,6 +5805,14 @@ class AuthAndAccountRepository(
     )
     batch1.commit().await()
 
+    if (!runCatching { databaseProvider.getDatabaseForUser(uid).isOpen }.getOrDefault(false)) {
+      databaseProvider.closeAndWipe(uid)
+    }
+    if (effectiveNewDeviceId != newDeviceId) {
+      prefsRepo.saveDeviceId(uid, effectiveNewDeviceId)
+    }
+    saveLocalSignalMaterial(uid, effectiveNewDeviceId, bundle)
+
     val batch2 = db.batch()
     val otksCol = db.collection("keyBundles").document(uid).collection("oneTimePreKeys")
     bundle.oneTimePreKeys.forEach { otk ->
@@ -5685,6 +5843,7 @@ class AuthAndAccountRepository(
         )
       )
     )
+    notifyLocalIdentityChanged()
   }
 
   private suspend fun saveLocalSignalMaterial(
@@ -6524,6 +6683,9 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -7111,6 +7273,9 @@ class FirestoreChatRelayRemotePort(
   }
 }
 
+class MissingLocalSignalIdentityException :
+  IllegalStateException("MISSING_LOCAL_SIGNAL_IDENTITY")
+
 /**
  * Coordinates end-to-end encrypted messaging over Firebase Spark temporary relay + atomic
  * OTK lease transactions, keeping all plaintext and Signal ratchet state strictly inside
@@ -7128,10 +7293,16 @@ class ChatRelayRepository(
   private val storesByUid = ConcurrentHashMap<String, SqlCipherSignalProtocolStore>()
   private val inFlightInboundIds = ConcurrentHashMap.newKeySet<String>()
   private val decryptedAttachmentPendingByMsgId = ConcurrentHashMap<String, com.amka.ubayusuf.core.crypto.DecryptedWirePayload>()
+  private val _missingLocalIdentityUid = MutableStateFlow<String?>(null)
+  val missingLocalIdentityUid: StateFlow<String?> = _missingLocalIdentityUid.asStateFlow()
   private var syncUid: String? = null
   private var syncScopeJob: Job? = null
   private var relayReg: AutoCloseable? = null
   private var ackReg: AutoCloseable? = null
+
+  fun clearMissingLocalIdentitySignal() {
+    _missingLocalIdentityUid.value = null
+  }
 
   fun observeConversations(uid: String?): Flow<List<ConversationEntity>> {
     if (uid.isNullOrBlank()) return flowOf(emptyList())
@@ -7281,8 +7452,16 @@ class ChatRelayRepository(
     cryptoMutex.withLock {
       val store =
         getOrOpenStoreLocked(selfUid)
-          ?: return AmKaResult.Error("Signal identity not initialized.")
-      val localDb = databaseProvider.getDatabaseForUser(selfUid)
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return@withLock AmKaResult.Error("", MissingLocalSignalIdentityException())
+          }
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return@withLock AmKaResult.Error("", MissingLocalSignalIdentityException())
+          }
 
       if (fetchLatestRemoteIfNeeded && remotePort.isAvailable) {
         val bundleDoc = remotePort.fetchPeerKeyBundle(peerUid)
@@ -7321,7 +7500,12 @@ class ChatRelayRepository(
     if (!remotePort.isAvailable) {
       return AmKaResult.Error("Firebase backend is not configured.")
     }
-    val localDb = databaseProvider.getDatabaseForUser(selfUid)
+    val localDb =
+      runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+        ?: run {
+          _missingLocalIdentityUid.value = selfUid
+          return AmKaResult.Error("", MissingLocalSignalIdentityException())
+        }
     val conversationId = openConversation(selfUid, peerUid, peerName)
     val conv = localDb.conversationDao().getConversation(conversationId)
     val ttlMs =
@@ -7348,7 +7532,7 @@ class ChatRelayRepository(
         cryptoMutex.withLock {
           val store =
             getOrOpenStoreLocked(selfUid)
-              ?: throw IllegalStateException("Local Signal identity store unavailable.")
+              ?: throw MissingLocalSignalIdentityException()
           if (!signalEngine.hasSession(store, peerUid)) {
             val peerMaterial = remotePort.fetchAndClaimPeerPreKeyMaterial(selfUid, peerUid)
             signalEngine.establishSession(store, peerMaterial)
@@ -7398,6 +7582,10 @@ class ChatRelayRepository(
         )
       }
       AmKaResult.Success(Unit)
+    } catch (e: MissingLocalSignalIdentityException) {
+      _missingLocalIdentityUid.value = selfUid
+      localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
+      AmKaResult.Error("", e)
     } catch (e: UntrustedIdentityException) {
       localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
       localDb.conversationDao().updateIdentityChanged(conversationId, true)
@@ -7430,7 +7618,12 @@ class ChatRelayRepository(
     val safeName = LocalAttachmentStorage.sanitizeFileName(fileName)
     val safeMime = mimeType.ifBlank { "application/octet-stream" }
     val trimmedCaption = captionText.trim()
-    val localDb = databaseProvider.getDatabaseForUser(selfUid)
+    val localDb =
+      runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+        ?: run {
+          _missingLocalIdentityUid.value = selfUid
+          return AmKaResult.Error("", MissingLocalSignalIdentityException())
+        }
     val conversationId = openConversation(selfUid, peerUid, peerName)
     val conv = localDb.conversationDao().getConversation(conversationId)
     val ttlMs =
@@ -7469,7 +7662,7 @@ class ChatRelayRepository(
         cryptoMutex.withLock {
           val store =
             getOrOpenStoreLocked(selfUid)
-              ?: throw IllegalStateException("Local Signal identity store unavailable.")
+              ?: throw MissingLocalSignalIdentityException()
           if (!signalEngine.hasSession(store, peerUid)) {
             val peerMaterial = remotePort.fetchAndClaimPeerPreKeyMaterial(selfUid, peerUid)
             signalEngine.establishSession(store, peerMaterial)
@@ -7532,6 +7725,10 @@ class ChatRelayRepository(
         )
       }
       AmKaResult.Success(Unit)
+    } catch (e: MissingLocalSignalIdentityException) {
+      _missingLocalIdentityUid.value = selfUid
+      localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
+      AmKaResult.Error("", e)
     } catch (e: UntrustedIdentityException) {
       localDb.messageDao().upsert(pendingMsg.copy(deliveryStatus = MessageEntity.STATUS_FAILED))
       localDb.conversationDao().updateIdentityChanged(conversationId, true)
@@ -7587,7 +7784,12 @@ class ChatRelayRepository(
     val messageId = item.messageId.ifBlank { item.docId }
     if (!inFlightInboundIds.add(messageId)) return
     try {
-      val localDb = runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull() ?: return
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return
+          }
 
       // Idempotency guard if duplicate snapshot arrives after local persistence when relay delete was interrupted.
       if (localDb.messageDao().getMessage(messageId) != null) {
@@ -7600,7 +7802,12 @@ class ChatRelayRepository(
         decryptedAttachmentPendingByMsgId[messageId]
           ?: try {
             cryptoMutex.withLock {
-              val store = getOrOpenStoreLocked(selfUid) ?: return
+              val store =
+                getOrOpenStoreLocked(selfUid)
+                  ?: run {
+                    _missingLocalIdentityUid.value = selfUid
+                    return
+                  }
               val outcome =
                 signalEngine.decryptEnvelope(
                   store = store,
@@ -9106,11 +9313,13 @@ package com.amka.ubayusuf.ui
 
 import android.content.Context
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.amka.ubayusuf.R
 import com.amka.ubayusuf.core.firebase.AmKaResult
+import com.amka.ubayusuf.core.firebase.unwrapFirebaseException
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.core.preferences.ThemeMode
@@ -9124,6 +9333,7 @@ import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.AttachmentReadOutcome
 import com.amka.ubayusuf.data.messaging.ChatRelayRepository
 import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
+import com.amka.ubayusuf.data.messaging.MissingLocalSignalIdentityException
 import com.amka.ubayusuf.data.messaging.SafetyNumberInfo
 import com.amka.ubayusuf.data.remote.FamilyMemberOverview
 import com.amka.ubayusuf.data.remote.UserProfileDoc
@@ -9133,6 +9343,8 @@ import com.amka.ubayusuf.data.update.AppUpdateInstallState
 import com.amka.ubayusuf.data.update.AppUpdateMetadata
 import com.amka.ubayusuf.data.update.AppUpdateRepository
 import com.amka.ubayusuf.ui.chat.PendingAttachmentPreview
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -9143,6 +9355,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -9192,6 +9405,7 @@ data class AppUiState(
   val isLocalVaultReady: Boolean = false,
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
+  @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
   val familyOverviews: List<FamilyMemberOverview> = emptyList(),
   val localContacts: List<LocalContact> = emptyList(),
@@ -9207,6 +9421,7 @@ data class AppUiState(
 private data class FeedbackState(
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
+  @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
 )
 
@@ -9246,6 +9461,16 @@ class AppViewModel(
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountGateState.Loading)
 
   init {
+    viewModelScope.launch {
+      chatRepo.missingLocalIdentityUid
+        .filterNotNull()
+        .collect { _ ->
+          chatRepo.clearMissingLocalIdentitySignal()
+          chatRepo.stopSync()
+          authRepo.notifyLocalIdentityChanged()
+        }
+    }
+
     viewModelScope.launch {
       authRepo.authUidFlow
         .distinctUntilChanged()
@@ -9320,7 +9545,7 @@ class AppViewModel(
   }
 
   private val vaultReadyFlow: StateFlow<Boolean> =
-    authRepo.authUidFlow
+    combine(authRepo.authUidFlow, authRepo.localIdentityRefreshTrigger) { uid, _ -> uid }
       .map { uid ->
         if (uid == null) {
           chatRepo.stopSync()
@@ -9462,6 +9687,7 @@ class AppViewModel(
           isLocalVaultReady = isVaultOpen,
           isBusy = aux.feedback.isBusy,
           errorMessage = aux.feedback.errorMessage,
+          errorMessageRes = aux.feedback.errorMessageRes,
           statusMessage = aux.feedback.statusMessage,
           familyOverviews = bundle.overviews,
           localContacts = bundle.contacts,
@@ -9485,7 +9711,8 @@ class AppViewModel(
   }
 
   fun clearFeedback() {
-    feedback.value = feedback.value.copy(errorMessage = null, statusMessage = null)
+    feedback.value =
+      feedback.value.copy(errorMessage = null, errorMessageRes = null, statusMessage = null)
   }
 
   fun signInWithEmail(email: String, password: String) {
@@ -9515,6 +9742,20 @@ class AppViewModel(
 
   fun reclaimDevice() {
     runAction { authRepo.reclaimDeviceForCurrentAccount() }
+  }
+
+  fun reinitializeEncryptionKeys() {
+    val recoveryUid = (uiState.value.gateState as? AccountGateState.NeedsLocalIdentityRecovery)?.profile?.uid
+    runAction {
+      authRepo.reinitializeLocalEncryptionKeys().also { res ->
+        if (res is AmKaResult.Success) {
+          chatRepo.clearMissingLocalIdentitySignal()
+          if (recoveryUid != null) {
+            chatRepo.invalidateCachedStore(recoveryUid)
+          }
+        }
+      }
+    }
   }
 
   fun completePendingProfile(
@@ -10000,9 +10241,34 @@ class AppViewModel(
         is AmKaResult.Success ->
           feedback.value = FeedbackState(isBusy = false, statusMessage = successMessage)
         is AmKaResult.Error ->
-          feedback.value = FeedbackState(isBusy = false, errorMessage = res.message)
+          feedback.value = resolveErrorFeedback(res)
       }
     }
+  }
+
+  private fun resolveErrorFeedback(err: AmKaResult.Error): FeedbackState {
+    val cause = err.cause?.let { unwrapFirebaseException(it) } ?: err.cause
+    if (cause is MissingLocalSignalIdentityException) {
+      authRepo.notifyLocalIdentityChanged()
+      return FeedbackState(
+        isBusy = false,
+        errorMessageRes = R.string.gate_local_identity_missing_error,
+      )
+    }
+    val isRecentAuth =
+      cause is FirebaseAuthRecentLoginRequiredException ||
+        (cause is FirebaseFirestoreException &&
+          cause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+          uiState.value.gateState.let {
+            it is AccountGateState.NeedsLocalIdentityRecovery || it is AccountGateState.DeviceSuperseded
+          })
+    if (isRecentAuth) {
+      return FeedbackState(
+        isBusy = false,
+        errorMessageRes = R.string.gate_err_recent_auth_required,
+      )
+    }
+    return FeedbackState(isBusy = false, errorMessage = err.message)
   }
 
   companion object {
@@ -12764,6 +13030,7 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -12842,6 +13109,7 @@ fun GateStatusScreen(
   onPrimaryAction: (() -> Unit)? = null,
   onSignOut: () -> Unit,
   errorMessage: String? = null,
+  isBusy: Boolean = false,
   modifier: Modifier = Modifier,
   uid: String = "",
   firstName: String? = null,
@@ -12878,6 +13146,12 @@ fun GateStatusScreen(
           Icons.Rounded.PhonelinkLock,
           R.string.gate_superseded_title,
           stringResource(R.string.gate_superseded_body, bindingSeq.toInt()),
+        )
+      GateScreenKind.LOCAL_IDENTITY_RECOVERY ->
+        Triple(
+          Icons.Rounded.Security,
+          R.string.gate_local_identity_title,
+          stringResource(R.string.gate_local_identity_body),
         )
       GateScreenKind.ERROR ->
         Triple(
@@ -12944,24 +13218,81 @@ fun GateStatusScreen(
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center,
           )
+          val preservesBodyOnError =
+            kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY || kind == GateScreenKind.SUPERSEDED
           Text(
-            text = errorMessage ?: bodyText,
+            text = if (preservesBodyOnError) bodyText else (errorMessage ?: bodyText),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
           )
+          if (kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY) {
+            Text(
+              text = stringResource(R.string.gate_local_identity_note),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              textAlign = TextAlign.Center,
+              modifier = Modifier.testTag("gate_local_identity_note"),
+            )
+          }
+          if (preservesBodyOnError && !errorMessage.isNullOrBlank()) {
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer,
+              shape = MaterialTheme.shapes.small,
+              modifier = Modifier.fillMaxWidth().testTag("gate_error_message"),
+            ) {
+              Text(
+                text = errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+          }
           Spacer(Modifier.size(4.dp))
           if (kind == GateScreenKind.SUPERSEDED && onPrimaryAction != null) {
             Button(
               onClick = onPrimaryAction,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_reclaim_device_button"),
             ) {
+              if (isBusy) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.size(8.dp))
+              }
               Text(stringResource(R.string.gate_reclaim_device))
             }
           }
-          if (kind == GateScreenKind.PENDING || kind == GateScreenKind.SUPERSEDED) {
+          if (kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY && onPrimaryAction != null) {
+            Button(
+              onClick = onPrimaryAction,
+              enabled = !isBusy,
+              modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_reinit_keys_button"),
+            ) {
+              if (isBusy) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = MaterialTheme.colorScheme.onPrimary,
+                )
+                Spacer(Modifier.size(8.dp))
+              }
+              Text(stringResource(R.string.gate_reinit_keys))
+            }
+          }
+          if (
+            kind == GateScreenKind.PENDING ||
+              kind == GateScreenKind.SUPERSEDED ||
+              kind == GateScreenKind.LOCAL_IDENTITY_RECOVERY
+          ) {
             OutlinedButton(
               onClick = onSignOut,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_sign_out_button"),
             ) {
               Icon(
@@ -12975,6 +13306,7 @@ fun GateStatusScreen(
           } else {
             Button(
               onClick = onSignOut,
+              enabled = !isBusy,
               modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("gate_sign_out_button"),
             ) {
               Icon(
@@ -12998,6 +13330,7 @@ enum class GateScreenKind {
   SUSPENDED,
   DELETED,
   SUPERSEDED,
+  LOCAL_IDENTITY_RECOVERY,
   ERROR,
 }
 ```
@@ -15035,6 +15368,12 @@ fun AppUpdateDialog(
     <string name="gate_superseded_title">تم استبدال هذا الجهاز بتسجيل دخول آخر</string>
     <string name="gate_superseded_body">أصبح جهاز آخر هو الهوية النشطة لهذا الحساب (التسلسل #%1$d). أعد تسجيل الدخول لإعادة تفويض هذا الجهاز وتدوير المفاتيح.</string>
     <string name="gate_reclaim_device">إعادة تفويض هذا الجهاز</string>
+    <string name="gate_local_identity_title">مفاتيح التشفير مفقودة على هذا الجهاز</string>
+    <string name="gate_local_identity_body">مفاتيح التشفير المحلية مفقودة على هذا الجهاز (مثلاً بعد مسح بيانات التطبيق أو استعادتها). لا يمكن إرسال الرسائل المشفّرة أو فك تشفيرها حتى يتم إنشاء مفاتيح جديدة على هذا الجهاز.</string>
+    <string name="gate_local_identity_note">سيرى أفراد العائلة إشعاراً بأن هذا الجهاز يستخدم هوية تشفير جديدة.</string>
+    <string name="gate_reinit_keys">إعادة تهيئة مفاتيح التشفير</string>
+    <string name="gate_local_identity_missing_error">مفاتيح التشفير المحلية مفقودة على هذا الجهاز. أعد تهيئة مفاتيح التشفير لمتابعة المراسلة.</string>
+    <string name="gate_err_recent_auth_required">يتطلب هذا الإجراء الأمني تسجيل دخول حديثاً. يرجى تسجيل الخروج ثم إعادة تسجيل الدخول للمتابعة.</string>
     <string name="gate_refresh_status">تحديث الحالة</string>
     <string name="gate_sign_out">تسجيل الخروج</string>
 
@@ -15281,6 +15620,12 @@ fun AppUpdateDialog(
     <string name="gate_superseded_title">Device Replaced by Another Sign-In</string>
     <string name="gate_superseded_body">Another device became the active Signal identity for this account (binding #%1$d). Re-verify or sign in again to re-authorize this device.</string>
     <string name="gate_reclaim_device">Re-authorize This Device</string>
+    <string name="gate_local_identity_title">Encryption Keys Missing on This Device</string>
+    <string name="gate_local_identity_body">Your local encryption keys are missing on this device (for example, app data was cleared or restored). Messaging cannot send or decrypt messages until new encryption keys are created here.</string>
+    <string name="gate_local_identity_note">Your contacts will see a notice that this device is using a new encryption identity.</string>
+    <string name="gate_reinit_keys">Re-initialize encryption keys</string>
+    <string name="gate_local_identity_missing_error">Local encryption keys are missing on this device. Re-initialize your encryption keys to continue messaging.</string>
+    <string name="gate_err_recent_auth_required">A recent sign-in is required for this security action. Please sign out and sign in again to continue.</string>
     <string name="gate_refresh_status">Check Status</string>
     <string name="gate_sign_out">Sign Out</string>
 
@@ -19753,6 +20098,738 @@ class AmKaGlobalFontAuditRobolectricTest {
     assertEquals(R.font.cairo, arFontAttr.resourceId)
 
     controller.pause().stop().destroy()
+  }
+}
+```
+
+## app/src/test/java/com/amka/ubayusuf/ui/AmKaLocalIdentityRecoveryRobolectricTest.kt
+```kotlin
+package com.amka.ubayusuf.ui
+
+import android.content.Context
+import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
+import androidx.test.core.app.ApplicationProvider
+import com.amka.ubayusuf.AmKaRootContent
+import com.amka.ubayusuf.R
+import com.amka.ubayusuf.core.crypto.GeneratedIdentityBundle
+import com.amka.ubayusuf.core.crypto.GeneratedPreKey
+import com.amka.ubayusuf.core.crypto.PeerPreKeyMaterial
+import com.amka.ubayusuf.core.crypto.SignalIdentityManager
+import com.amka.ubayusuf.core.crypto.SignalMessagingEngine
+import com.amka.ubayusuf.core.firebase.AmKaResult
+import com.amka.ubayusuf.core.firebase.CredentialAuthHelper
+import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
+import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.core.preferences.AppLanguage
+import com.amka.ubayusuf.core.preferences.ThemeMode
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import com.amka.ubayusuf.core.security.KeyWrappingBackend
+import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
+import com.amka.ubayusuf.core.security.WrappedSecret
+import com.amka.ubayusuf.data.auth.AccountDeletionCoordinator
+import com.amka.ubayusuf.data.auth.AccountGatePort
+import com.amka.ubayusuf.data.auth.AccountGateState
+import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
+import com.amka.ubayusuf.data.auth.ContactLookupOutcome
+import com.amka.ubayusuf.data.auth.UsernameDirectoryPort
+import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
+import com.amka.ubayusuf.data.local.SignalIdentityEntity
+import com.amka.ubayusuf.data.local.SignalPreKeyEntity
+import com.amka.ubayusuf.data.messaging.ChatRelayRemotePort
+import com.amka.ubayusuf.data.messaging.ChatRelayRepository
+import com.amka.ubayusuf.data.messaging.InboundAckItem
+import com.amka.ubayusuf.data.messaging.InboundRelayItem
+import com.amka.ubayusuf.data.messaging.MissingLocalSignalIdentityException
+import com.amka.ubayusuf.data.messaging.OutboundRelayUpload
+import com.amka.ubayusuf.data.remote.KeyBundleDoc
+import com.amka.ubayusuf.data.remote.SecurityAlertDoc
+import com.amka.ubayusuf.data.remote.SecurityStateDoc
+import com.amka.ubayusuf.data.remote.UserProfileDoc
+import com.amka.ubayusuf.ui.theme.AmKaTheme
+import com.google.firebase.firestore.FirebaseFirestoreException
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
+class AmKaLocalIdentityRecoveryRobolectricTest {
+
+  @get:Rule val composeRule = createComposeRule()
+
+  companion object {
+    private val uidCounter = AtomicInteger(0)
+  }
+
+  private class InMemoryWrappingBackend : KeyWrappingBackend {
+    override fun encrypt(plaintext: ByteArray, keyAlias: String) =
+      WrappedSecret(
+        ciphertextB64 = Base64.encodeToString(plaintext, Base64.NO_WRAP),
+        ivB64 = Base64.encodeToString(byteArrayOf(7, 8, 9), Base64.NO_WRAP),
+      )
+
+    override fun decrypt(wrapped: WrappedSecret, keyAlias: String): ByteArray =
+      Base64.decode(wrapped.ciphertextB64, Base64.NO_WRAP)
+
+    override fun deleteMasterKey(keyAlias: String) = Unit
+  }
+
+  private class FakeRelayPort : ChatRelayRemotePort {
+    override val isAvailable: Boolean = true
+    var syncObservedUid: String? = null
+    var deleteRelayAttempts: Int = 0
+    val relayDocs = mutableMapOf<String, InboundRelayItem>()
+
+    override suspend fun fetchPeerKeyBundle(peerUid: String): KeyBundleDoc? = null
+
+    override suspend fun fetchAndClaimPeerPreKeyMaterial(
+      selfUid: String,
+      peerUid: String,
+    ): PeerPreKeyMaterial = error("Not used")
+
+    override suspend fun uploadRelayMessage(payload: OutboundRelayUpload) = Unit
+
+    override suspend fun uploadChunkedRelayAttachment(
+      payload: OutboundRelayUpload,
+      chunks: List<ByteArray>,
+    ) = Unit
+
+    override suspend fun downloadRelayChunks(
+      recipientUid: String,
+      docId: String,
+      chunkCount: Int,
+    ): List<ByteArray> = emptyList()
+
+    override suspend fun deleteRelayMessage(
+      recipientUid: String,
+      docId: String,
+      chunkCount: Int,
+    ) {
+      deleteRelayAttempts++
+      relayDocs.remove(docId)
+    }
+
+    override suspend fun sendDeliveryAck(
+      senderUid: String,
+      fromUid: String,
+      messageId: String,
+      ackType: String,
+    ) = Unit
+
+    override suspend fun deleteDeliveryAck(ownerUid: String, ackId: String) = Unit
+
+    override suspend fun uploadPreKeyBatch(
+      selfUid: String,
+      keyVersion: Int,
+      batch: List<GeneratedPreKey>,
+    ) = Unit
+
+    override fun observeReadyRelayInbox(
+      uid: String,
+      onItems: (List<InboundRelayItem>) -> Unit,
+    ): AutoCloseable {
+      syncObservedUid = uid
+      return AutoCloseable {}
+    }
+
+    override fun observeDeliveryAcks(
+      uid: String,
+      onAcks: (List<InboundAckItem>) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
+    override suspend fun setTypingState(
+      selfUid: String,
+      peerUid: String,
+      conversationId: String,
+      isTyping: Boolean,
+    ) = Unit
+
+    override fun observePeerTyping(
+      selfUid: String,
+      peerUid: String,
+      conversationId: String,
+    ): Flow<Boolean> = MutableStateFlow(false)
+  }
+
+  private class FakeAccountGatePort(
+    private val prefsRepo: UserPreferencesRepository,
+    private val dbProvider: AmKaDatabaseProvider,
+    private val signalIdentityManager: SignalIdentityManager,
+    private val testUid: String,
+    private val initialDeviceId: String,
+  ) : AccountGatePort {
+    val uidState = MutableStateFlow<String?>(testUid)
+    val userDocState =
+      MutableStateFlow<AmKaResult<UserProfileDoc?>>(
+        AmKaResult.Success(
+          UserProfileDoc(
+            uid = testUid,
+            firstName = "Alice",
+            lastName = "Karim",
+            username = "alice_k",
+            status = UserProfileDoc.STATUS_APPROVED,
+          )
+        )
+      )
+    val secState =
+      MutableStateFlow<AmKaResult<SecurityStateDoc?>>(
+        AmKaResult.Success(
+          SecurityStateDoc(
+            uid = testUid,
+            bindingSeq = 1L,
+            keyVersion = 1L,
+            activeDeviceId = initialDeviceId,
+            accountDeleted = false,
+          )
+        )
+      )
+    val adminState = MutableStateFlow(false)
+    val alertsState = MutableStateFlow<List<SecurityAlertDoc>>(emptyList())
+
+    var failReinitWithRecentAuth: Boolean = false
+    var reinitCalls: Int = 0
+
+    override val authUidFlow: Flow<String?> = uidState
+
+    override fun currentUid(): String? = uidState.value
+
+    override fun currentUserDisplayName(): String? = "Alice Karim"
+
+    override fun currentUserEmail(): String? = "alice@example.com"
+
+    override fun observeUserDoc(uid: String): Flow<AmKaResult<UserProfileDoc?>> = userDocState
+
+    override fun observeSecurityState(uid: String): Flow<AmKaResult<SecurityStateDoc?>> = secState
+
+    override fun observeAdminStatus(uid: String): Flow<Boolean> = adminState
+
+    override fun observeUnackedAlerts(uid: String): Flow<List<SecurityAlertDoc>> = alertsState
+
+    override suspend fun performIdentityAndDeviceReinitialization(
+      uid: String,
+      localDeviceId: String,
+    ): AmKaResult<Unit> {
+      reinitCalls++
+      if (failReinitWithRecentAuth) {
+        return AmKaResult.Error(
+          "Permission denied",
+          FirebaseFirestoreException(
+            "Recent interactive auth required",
+            FirebaseFirestoreException.Code.PERMISSION_DENIED,
+          ),
+        )
+      }
+      val currentSec = (secState.value as? AmKaResult.Success)?.data ?: SecurityStateDoc(uid = uid)
+      val nextDeviceId =
+        if (localDeviceId == currentSec.activeDeviceId) signalIdentityManager.generateDeviceId()
+        else localDeviceId
+      val nextSeq = currentSec.bindingSeq + 1L
+      val nextKeyVersion = (currentSec.keyVersion + 1L).toInt()
+      val bundle: GeneratedIdentityBundle =
+        signalIdentityManager.generateIdentityAndPreKeys(keyVersion = nextKeyVersion)
+
+      if (nextDeviceId != localDeviceId) {
+        prefsRepo.saveDeviceId(uid, nextDeviceId)
+      }
+      val db = dbProvider.getDatabaseForUser(uid)
+      db.signalKeyDao().upsertIdentity(
+        SignalIdentityEntity(
+          uid = uid,
+          deviceId = nextDeviceId,
+          keyVersion = bundle.keyVersion,
+          registrationId = bundle.registrationId,
+          identityKeyPairB64 = bundle.identityKeyPairB64,
+          identityKeyPubB64 = bundle.identityKeyPubB64,
+          signedPreKeyId = bundle.signedPreKeyId,
+          signedPreKeyRecordB64 = bundle.signedPreKeyRecordB64,
+          kyberPreKeyId = bundle.kyberPreKeyId,
+          kyberPreKeyRecordB64 = bundle.kyberPreKeyRecordB64,
+          createdAtMs = System.currentTimeMillis(),
+        )
+      )
+      db.signalKeyDao().upsertPreKeys(
+        bundle.oneTimePreKeys.map { otk ->
+          SignalPreKeyEntity(
+            uid = uid,
+            keyVersion = otk.keyVersion,
+            keyId = otk.keyId,
+            recordB64 = otk.serializedRecordB64,
+            isUploaded = true,
+          )
+        }
+      )
+      secState.value =
+        AmKaResult.Success(
+          currentSec.copy(
+            bindingSeq = nextSeq,
+            keyVersion = nextKeyVersion.toLong(),
+            activeDeviceId = nextDeviceId,
+          )
+        )
+      return AmKaResult.Success(Unit)
+    }
+
+    override suspend fun signOut() {
+      uidState.value = null
+    }
+  }
+
+  private data class Harness(
+    val uid: String,
+    val deviceId: String,
+    val context: Context,
+    val prefsRepo: UserPreferencesRepository,
+    val dbProvider: AmKaDatabaseProvider,
+    val signalIdentityManager: SignalIdentityManager,
+    val gatePort: FakeAccountGatePort,
+    val relayPort: FakeRelayPort,
+    val authRepo: AuthAndAccountRepository,
+    val chatRepo: ChatRelayRepository,
+    private val viewModelFactory: () -> AppViewModel,
+  ) {
+    val viewModel: AppViewModel by lazy { viewModelFactory() }
+
+    fun close() {
+      chatRepo.stopSync()
+      dbProvider.closeSession()
+    }
+  }
+
+  private fun createHarness(language: AppLanguage = AppLanguage.ENGLISH): Harness =
+    runBlocking {
+      val uid = "uid_alice_${uidCounter.incrementAndGet()}"
+      val deviceId = "dev_alice_${uidCounter.get()}"
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+      val prefsRepo =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(
+            scope = scope,
+            produceFile = { context.filesDir.resolve("e01_${uid}_${System.nanoTime()}.preferences_pb") },
+          )
+        )
+      prefsRepo.setLanguage(language)
+      prefsRepo.saveDeviceId(uid, deviceId)
+
+      val keyManager = KeystoreVaultKeyManager(prefsRepo, InMemoryWrappingBackend())
+      val dbProvider =
+        AmKaDatabaseProvider(
+          context = context,
+          keyManager = keyManager,
+          testHelperFactory = FrameworkSQLiteOpenHelperFactory(),
+        )
+      val signalIdentityManager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val credHelper = CredentialAuthHelper(sparkProvider)
+      val gatePort = FakeAccountGatePort(prefsRepo, dbProvider, signalIdentityManager, uid, deviceId)
+      val relayPort = FakeRelayPort()
+
+      val authRepo =
+        AuthAndAccountRepository(
+          appContext = context,
+          sparkProvider = sparkProvider,
+          prefsRepo = prefsRepo,
+          databaseProvider = dbProvider,
+          signalIdentityManager = signalIdentityManager,
+          credentialAuthHelper = credHelper,
+          deletionCoordinator =
+            AccountDeletionCoordinator(
+              appContext = context,
+              sparkProvider = sparkProvider,
+              prefsRepo = prefsRepo,
+              databaseProvider = dbProvider,
+              credentialAuthHelper = credHelper,
+            ),
+          usernameDirectoryPort =
+            object : UsernameDirectoryPort {
+              override suspend fun updateUsername(uid: String, rawNewUsername: String) =
+                AmKaResult.Success(rawNewUsername)
+
+              override suspend fun lookupApprovedContactByUsername(
+                selfUid: String,
+                selfUsername: String?,
+                rawTargetUsername: String,
+              ) = ContactLookupOutcome.NotFound
+            },
+          gatePort = gatePort,
+        )
+      val chatRepo =
+        ChatRelayRepository(
+          sparkProvider = sparkProvider,
+          databaseProvider = dbProvider,
+          signalIdentityManager = signalIdentityManager,
+          signalEngine = SignalMessagingEngine(),
+          remotePort = relayPort,
+        )
+      Harness(
+        uid = uid,
+        deviceId = deviceId,
+        context = context,
+        prefsRepo = prefsRepo,
+        dbProvider = dbProvider,
+        signalIdentityManager = signalIdentityManager,
+        gatePort = gatePort,
+        relayPort = relayPort,
+        authRepo = authRepo,
+        chatRepo = chatRepo,
+        viewModelFactory = {
+          AppViewModel(
+            prefsRepo = prefsRepo,
+            authRepo = authRepo,
+            chatRepo = chatRepo,
+          )
+        },
+      )
+    }
+
+  private suspend fun seedLocalSignalIdentity(harness: Harness) {
+    val bundle = harness.signalIdentityManager.generateIdentityAndPreKeys(keyVersion = 1)
+    val db = harness.dbProvider.getDatabaseForUser(harness.uid)
+    db.signalKeyDao().upsertIdentity(
+      SignalIdentityEntity(
+        uid = harness.uid,
+        deviceId = harness.deviceId,
+        keyVersion = bundle.keyVersion,
+        registrationId = bundle.registrationId,
+        identityKeyPairB64 = bundle.identityKeyPairB64,
+        identityKeyPubB64 = bundle.identityKeyPubB64,
+        signedPreKeyId = bundle.signedPreKeyId,
+        signedPreKeyRecordB64 = bundle.signedPreKeyRecordB64,
+        kyberPreKeyId = bundle.kyberPreKeyId,
+        kyberPreKeyRecordB64 = bundle.kyberPreKeyRecordB64,
+        createdAtMs = System.currentTimeMillis(),
+      )
+    )
+    db.signalKeyDao().upsertPreKeys(
+      bundle.oneTimePreKeys.map { otk ->
+        SignalPreKeyEntity(
+          uid = harness.uid,
+          keyVersion = otk.keyVersion,
+          keyId = otk.keyId,
+          recordB64 = otk.serializedRecordB64,
+          isUploaded = true,
+        )
+      }
+    )
+  }
+
+  private fun mountRootUi(harness: Harness) {
+    composeRule.setContent {
+      val uiState by harness.viewModel.uiState.collectAsStateWithLifecycle()
+      LocalizedLayoutProvider(appLanguage = uiState.preferences.language) { localeState ->
+        AmKaTheme(themeMode = ThemeMode.LIGHT, isArabic = localeState.isArabic) {
+          AmKaRootContent(
+            uiState = uiState,
+            onSelectTheme = harness.viewModel::setThemeMode,
+            onSelectLanguage = harness.viewModel::setLanguage,
+            onSignInEmail = { _, _ -> },
+            onRegisterEmail = { _, _, _, _, _, _ -> },
+            onSignInGoogle = {},
+            onCompleteProfile = { _, _, _, _ -> },
+            onReclaimDevice = harness.viewModel::reclaimDevice,
+            onReinitializeEncryptionKeys = harness.viewModel::reinitializeEncryptionKeys,
+            onForgotPassword = {},
+            onSignOut = harness.viewModel::signOut,
+            onAcknowledgeAlert = {},
+            onUpdatePrivacy = { _, _ -> },
+            onAdminUpdateStatus = { _, _ -> },
+            onDeleteAccount = {},
+            onClearFeedback = harness.viewModel::clearFeedback,
+          )
+        }
+      }
+    }
+  }
+
+  private fun waitUntilCondition(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (!predicate() && System.currentTimeMillis() < deadline) {
+      composeRule.mainClock.advanceTimeBy(50)
+      composeRule.waitForIdle()
+      Thread.sleep(25)
+    }
+    assertTrue("Timed out waiting for condition", predicate())
+  }
+
+  @Test
+  fun `approved account with valid local Signal identity opens MainShellScreen without recovery gate`() {
+    val harness = createHarness()
+    try {
+      runBlocking {
+        seedLocalSignalIdentity(harness)
+        val gate =
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading }
+        assertTrue(gate is AccountGateState.Approved)
+      }
+
+      mountRootUi(harness)
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("nav_chats").fetchSemanticsNodes().isNotEmpty()
+      }
+      assertTrue(harness.viewModel.uiState.value.gateState is AccountGateState.Approved)
+      composeRule.onNodeWithTag("nav_chats").assertIsDisplayed()
+      composeRule.onNodeWithTag("gate_reinit_keys_button").assertDoesNotExist()
+    } finally {
+      harness.close()
+    }
+  }
+
+  @Test
+  fun `approved account missing local Signal identity blocks messaging behind recovery screen and preserves undecryptable relay items`() {
+    val harness = createHarness()
+    try {
+      runBlocking {
+        val gate =
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading }
+        assertTrue(
+          "Expected NeedsLocalIdentityRecovery but got $gate",
+          gate is AccountGateState.NeedsLocalIdentityRecovery,
+        )
+
+        val relayItem =
+          InboundRelayItem(
+            docId = "relay_msg_1",
+            messageId = "msg_1",
+            senderUid = "uid_bob",
+            recipientUid = harness.uid,
+            conversationId = "${harness.uid}__uid_bob",
+            senderDeviceId = "dev_bob",
+            signalMsgType = 3,
+            ciphertext = byteArrayOf(1, 2, 3, 4),
+            expiresAtEpochMs = System.currentTimeMillis() + 60_000L,
+          )
+        harness.relayPort.relayDocs["relay_msg_1"] = relayItem
+        harness.chatRepo.processInboundRelayItem(harness.uid, relayItem)
+        assertEquals(0, harness.relayPort.deleteRelayAttempts)
+        assertTrue(harness.relayPort.relayDocs.containsKey("relay_msg_1"))
+      }
+
+      mountRootUi(harness)
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("gate_reinit_keys_button").fetchSemanticsNodes().isNotEmpty()
+      }
+
+      composeRule.onNodeWithTag("nav_chats").assertDoesNotExist()
+      composeRule
+        .onNodeWithText(harness.context.getString(R.string.gate_local_identity_title))
+        .performScrollTo()
+        .assertIsDisplayed()
+      composeRule.onNodeWithTag("gate_local_identity_note").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithTag("gate_reinit_keys_button").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithTag("gate_sign_out_button").performScrollTo().assertIsDisplayed()
+    } finally {
+      harness.close()
+    }
+  }
+
+  @Test
+  fun `reinitialize encryption keys handles recent-auth error then succeeds, restores identity, opens MainShell, and starts sync`() {
+    val harness = createHarness()
+    try {
+      runBlocking {
+        val sendRes =
+          harness.chatRepo.sendEncryptedMessage(
+            selfUid = harness.uid,
+            selfDeviceId = harness.deviceId,
+            peerUid = "uid_bob",
+            peerName = "Bob",
+            bodyText = "Hello",
+          )
+        assertTrue(sendRes is AmKaResult.Error)
+        val errRes = sendRes as AmKaResult.Error
+        assertTrue(errRes.cause is MissingLocalSignalIdentityException)
+        assertFalse(errRes.message.contains("Local Signal identity store unavailable"))
+        harness.chatRepo.clearMissingLocalIdentitySignal()
+      }
+
+      harness.gatePort.failReinitWithRecentAuth = true
+      mountRootUi(harness)
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("gate_reinit_keys_button").fetchSemanticsNodes().isNotEmpty()
+      }
+
+      composeRule.onNodeWithTag("gate_reinit_keys_button").performScrollTo().performClick()
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("gate_error_message").fetchSemanticsNodes().isNotEmpty()
+      }
+      composeRule
+        .onNodeWithText(harness.context.getString(R.string.gate_err_recent_auth_required))
+        .assertIsDisplayed()
+      assertTrue(harness.viewModel.uiState.value.gateState is AccountGateState.NeedsLocalIdentityRecovery)
+      runBlocking {
+        assertNull(harness.dbProvider.getDatabaseForUser(harness.uid).signalKeyDao().getIdentity(harness.uid))
+      }
+
+      harness.gatePort.failReinitWithRecentAuth = false
+      composeRule.onNodeWithTag("gate_reinit_keys_button").performScrollTo().performClick()
+
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("nav_chats").fetchSemanticsNodes().isNotEmpty()
+      }
+      assertTrue(harness.viewModel.uiState.value.gateState is AccountGateState.Approved)
+      runBlocking {
+        val restoredIdentity =
+          harness.dbProvider.getDatabaseForUser(harness.uid).signalKeyDao().getIdentity(harness.uid)
+        assertNotNull(restoredIdentity)
+        assertEquals(2, restoredIdentity!!.keyVersion)
+      }
+      assertEquals(harness.uid, harness.relayPort.syncObservedUid)
+    } finally {
+      harness.close()
+    }
+  }
+
+  @Test
+  fun `higher-priority gate states take precedence over NeedsLocalIdentityRecovery even when local Signal identity is missing`() {
+    val harness = createHarness()
+    try {
+      runBlocking {
+        // 1. DeletedTombstoned (via securityState.accountDeleted)
+        harness.gatePort.secState.value =
+          AmKaResult.Success(
+            SecurityStateDoc(
+              uid = harness.uid,
+              bindingSeq = 2L,
+              keyVersion = 2L,
+              activeDeviceId = "REVOKED",
+              accountDeleted = true,
+            )
+          )
+        assertTrue(
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading } is
+            AccountGateState.DeletedTombstoned
+        )
+
+        // 1b. DeletedTombstoned (via pendingDeletionUid)
+        harness.gatePort.secState.value =
+          AmKaResult.Success(SecurityStateDoc(uid = harness.uid, activeDeviceId = harness.deviceId))
+        harness.prefsRepo.setPendingDeletionUid(harness.uid)
+        assertTrue(
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading } is
+            AccountGateState.DeletedTombstoned
+        )
+        harness.prefsRepo.setPendingDeletionUid(null)
+
+        // 2. NeedsProfileCompletion (user doc null)
+        harness.gatePort.userDocState.value = AmKaResult.Success(null)
+        assertTrue(
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading } is
+            AccountGateState.NeedsProfileCompletion
+        )
+
+        // 3. DeviceSuperseded (remote activeDeviceId != localDeviceId)
+        harness.gatePort.userDocState.value =
+          AmKaResult.Success(
+            UserProfileDoc(
+              uid = harness.uid,
+              firstName = "Alice",
+              lastName = "Karim",
+              username = "alice_k",
+              status = UserProfileDoc.STATUS_APPROVED,
+            )
+          )
+        harness.gatePort.secState.value =
+          AmKaResult.Success(
+            SecurityStateDoc(
+              uid = harness.uid,
+              bindingSeq = 2L,
+              keyVersion = 2L,
+              activeDeviceId = "other_device_xyz",
+            )
+          )
+        assertTrue(
+          harness.authRepo.observeGateState().first { it !is AccountGateState.Loading } is
+            AccountGateState.DeviceSuperseded
+        )
+
+        harness.gatePort.secState.value =
+          AmKaResult.Success(
+            SecurityStateDoc(uid = harness.uid, activeDeviceId = harness.deviceId)
+          )
+
+        // 4. PendingApproval / Rejected / Suspended take precedence over missing local identity
+        listOf(
+          UserProfileDoc.STATUS_PENDING to AccountGateState.PendingApproval::class,
+          UserProfileDoc.STATUS_REJECTED to AccountGateState.Rejected::class,
+          UserProfileDoc.STATUS_SUSPENDED to AccountGateState.Suspended::class,
+        ).forEach { (status, expectedClass) ->
+          harness.gatePort.userDocState.value =
+            AmKaResult.Success(
+              UserProfileDoc(
+                uid = harness.uid,
+                firstName = "Alice",
+                lastName = "Karim",
+                username = "alice_k",
+                status = status,
+              )
+            )
+          val emitted =
+            harness.authRepo.observeGateState().first { it !is AccountGateState.Loading }
+          assertTrue(
+            "Expected $expectedClass for status=$status but got $emitted",
+            expectedClass.isInstance(emitted),
+          )
+        }
+      }
+    } finally {
+      harness.close()
+    }
+  }
+
+  @Test
+  fun `arabic localization renders Arabic recovery UI copy and localized error strings without raw English`() {
+    val harness = createHarness(language = AppLanguage.ARABIC)
+    try {
+      harness.gatePort.failReinitWithRecentAuth = true
+
+      mountRootUi(harness)
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("gate_reinit_keys_button").fetchSemanticsNodes().isNotEmpty()
+      }
+
+      composeRule.onNodeWithText("مفاتيح التشفير مفقودة على هذا الجهاز").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("إعادة تهيئة مفاتيح التشفير").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithText("تسجيل الخروج").performScrollTo().assertIsDisplayed()
+      composeRule.onNodeWithTag("gate_local_identity_note").performScrollTo().assertIsDisplayed()
+
+      composeRule.onNodeWithTag("gate_reinit_keys_button").performScrollTo().performClick()
+      waitUntilCondition {
+        composeRule.onAllNodesWithTag("gate_error_message").fetchSemanticsNodes().isNotEmpty()
+      }
+      composeRule
+        .onNodeWithText("يتطلب هذا الإجراء الأمني تسجيل دخول حديثاً. يرجى تسجيل الخروج ثم إعادة تسجيل الدخول للمتابعة.")
+        .assertIsDisplayed()
+      composeRule.onNodeWithText("Local Signal identity store unavailable", substring = true).assertDoesNotExist()
+      assertEquals(1, harness.gatePort.reinitCalls)
+    } finally {
+      harness.close()
+    }
   }
 }
 ```
