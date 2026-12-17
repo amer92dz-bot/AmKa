@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const crypto = require('node:crypto');
 const { test, describe, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const {
@@ -37,12 +38,39 @@ function authCtx(uid, authTimeSec = freshAuthTimeSec()) {
   return testEnv.authenticatedContext(uid, { auth_time: authTimeSec });
 }
 
-function validUserPayload(uid, status = 'pending') {
-  return {
+function normalizeSearchText(raw) {
+  return raw
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0629/g, '\u0647')
+    .replace(/\u0624/g, '\u0648')
+    .replace(/\u0626/g, '\u064A')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function computeEmailHash(rawEmail) {
+  return crypto
+    .createHash('sha256')
+    .update(rawEmail.trim().toLowerCase(), 'utf8')
+    .digest('hex');
+}
+
+function validUserPayload(uid, status = 'pending', overrides = {}) {
+  const firstName = overrides.firstName || 'Test';
+  const lastName = overrides.lastName || uid;
+  const email = overrides.email !== undefined ? overrides.email : `${uid}@example.com`;
+  const base = {
     uid,
-    firstName: 'Test',
-    lastName: uid,
+    firstName,
+    lastName,
     username: uid.toLowerCase().replace(/[^a-z0-9_]/g, '_'),
+    searchFirstName: normalizeSearchText(firstName),
+    searchLastName: normalizeSearchText(lastName),
+    searchFullName: normalizeSearchText(`${firstName} ${lastName}`),
+    emailHash: computeEmailHash(email),
     status,
     hideOnlineStatus: false,
     hideLastSeen: false,
@@ -50,6 +78,8 @@ function validUserPayload(uid, status = 'pending') {
     lastActivityAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  const { email: _ignoredEmail, ...restOverrides } = overrides;
+  return { ...base, ...restOverrides };
 }
 
 function fakeKyberPubB64(fillChar = 'K') {
@@ -75,20 +105,35 @@ function validKeyBundlePayload(uid, deviceId, keyVersion = 1, overrides = {}) {
   };
 }
 
-async function seedApprovedUser(uid, deviceId = `and_${uid}_1`) {
+async function seedApprovedUser(uid, deviceId = `and_${uid}_1`, profileOverrides = {}) {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
-    const username = uid.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const firstName = profileOverrides.firstName || 'Family';
+    const lastName = profileOverrides.lastName || uid;
+    const email = profileOverrides.email !== undefined ? profileOverrides.email : `${uid}@example.com`;
+    const username = profileOverrides.username || uid.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+    const { email: _ignoredEmail, ...restOverrides } = profileOverrides;
     await setDoc(doc(db, 'users', uid), {
       uid,
-      firstName: 'Family',
-      lastName: uid,
+      firstName,
+      lastName,
       username,
+      searchFirstName: normalizeSearchText(firstName),
+      searchLastName: normalizeSearchText(lastName),
+      searchFullName: normalizeSearchText(`${firstName} ${lastName}`),
+      emailHash: computeEmailHash(email),
       status: 'approved',
       hideOnlineStatus: false,
       hideLastSeen: false,
       registeredAt: serverTimestamp(),
       lastActivityAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      ...restOverrides,
+    });
+    await setDoc(doc(db, 'users', uid, 'private', 'info'), {
+      email,
+      phoneNumber: '',
+      phoneVerified: false,
       updatedAt: serverTimestamp(),
     });
     await setDoc(doc(db, 'usernames', username), { uid });
@@ -592,10 +637,12 @@ describe('Stage C PQXDH keyBundles & Encrypted Relay Firestore Rules', () => {
     const dbBob = authCtx('bob').firestore();
     const dbAdmin = authCtx('admin_u').firestore();
     const dbPending = authCtx('pending_user').firestore();
+    const dbAnon = testEnv.unauthenticatedContext().firestore();
 
-    // Non-admins CANNOT list /users; admins CAN list /users
-    await assertFails(getDocs(collection(dbBob, 'users')));
+    // Approved members and admins CAN list/query /users (for contact search); pending & unauthenticated CANNOT
+    await assertSucceeds(getDocs(collection(dbBob, 'users')));
     await assertFails(getDocs(collection(dbPending, 'users')));
+    await assertFails(getDocs(collection(dbAnon, 'users')));
     await assertSucceeds(getDocs(collection(dbAdmin, 'users')));
 
     // NOBODY can list /usernames (no directory enumeration)
@@ -807,5 +854,121 @@ describe('Stage C PQXDH keyBundles & Encrypted Relay Firestore Rules', () => {
 
     // Deleting /appConfig/latest is denied even for admin
     await assertFails(deleteDoc(doc(dbAdmin, 'appConfig', 'latest')));
+  });
+
+  test('9. Expanded /users contact search: prefix/emailHash queries, schema validation, backfill, and private/info isolation', async () => {
+    await seedApprovedUser('alice', 'and_a1', {
+      firstName: 'Amina',
+      lastName: 'Karim',
+      email: 'Amina.Karim@Example.com',
+    });
+    await seedApprovedUser('bob', 'and_b1', {
+      firstName: 'أحمد',
+      lastName: 'يوسف',
+      email: 'ahmed@example.com',
+    });
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'users', 'pending_user'), validUserPayload('pending_user', 'pending'));
+    });
+
+    const dbAlice = authCtx('alice').firestore();
+    const dbBob = authCtx('bob').firestore();
+    const dbPending = authCtx('pending_user').firestore();
+    const dbAnon = testEnv.unauthenticatedContext().firestore();
+
+    // Approved member Alice can query by normalized prefix and exact emailHash
+    const prefixSnap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(dbAlice, 'users'),
+          where('searchFirstName', '>=', 'احم'),
+          where('searchFirstName', '<=', 'احم\uf8ff'),
+          limit(10),
+        ),
+      ),
+    );
+    assert.equal(prefixSnap.docs.some((d) => d.id === 'bob'), true);
+
+    const emailSnap = await assertSucceeds(
+      getDocs(
+        query(
+          collection(dbAlice, 'users'),
+          where('emailHash', '==', computeEmailHash('ahmed@example.com')),
+          limit(1),
+        ),
+      ),
+    );
+    assert.equal(emailSnap.docs.map((d) => d.id).includes('bob'), true);
+
+    // Pending & unauthenticated queries on /users are denied
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbPending, 'users'),
+          where('emailHash', '==', computeEmailHash('ahmed@example.com')),
+          limit(1),
+        ),
+      ),
+    );
+    await assertFails(
+      getDocs(
+        query(
+          collection(dbAnon, 'users'),
+          where('searchFirstName', '>=', 'am'),
+          where('searchFirstName', '<=', 'am\uf8ff'),
+          limit(10),
+        ),
+      ),
+    );
+
+    // Registration rejects missing search fields, invalid emailHash, or oversized search fields
+    for (const badField of [
+      { removeKey: 'searchFirstName' },
+      { removeKey: 'emailHash' },
+      { override: { emailHash: 'not-a-sha256-hex' } },
+      { override: { emailHash: 'A'.repeat(64) } },
+      { override: { searchFirstName: 'a'.repeat(61) } },
+      { override: { searchLastName: 'b'.repeat(61) } },
+      { override: { searchFullName: 'c'.repeat(121) } },
+    ]) {
+      const dbCarol = authCtx('carol').firestore();
+      const payload = validUserPayload('carol');
+      if (badField.removeKey) delete payload[badField.removeKey];
+      if (badField.override) Object.assign(payload, badField.override);
+      const batch = writeBatch(dbCarol);
+      batch.set(doc(dbCarol, 'users', 'carol'), payload);
+      batch.set(doc(dbCarol, 'usernames', 'carol'), { uid: 'carol' });
+      batch.set(doc(dbCarol, 'securityState', 'carol'), {
+        uid: 'carol',
+        bindingSeq: 1,
+        keyVersion: 1,
+        activeDeviceId: 'and_c1',
+        accountDeleted: false,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(dbCarol, 'users', 'carol', 'private', 'deviceBinding'), {
+        activeDeviceId: 'and_c1',
+        deviceLabel: 'Pixel',
+        bindingSeq: 1,
+        boundAt: serverTimestamp(),
+      });
+      batch.set(doc(dbCarol, 'keyBundles', 'carol'), validKeyBundlePayload('carol', 'and_c1', 1));
+      await assertFails(batch.commit());
+    }
+
+    // Owner can update/backfill the 4 search fields on /users/{uid}
+    await assertSucceeds(
+      updateDoc(doc(dbBob, 'users', 'bob'), {
+        searchFirstName: 'احمد',
+        searchLastName: 'يوسف',
+        searchFullName: 'احمد يوسف',
+        emailHash: computeEmailHash('ahmed.updated@example.com'),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+
+    // Raw email in users/{uid}/private/info stays strictly unreadable by other approved members
+    await assertFails(getDoc(doc(dbAlice, 'users', 'bob', 'private', 'info')));
+    await assertSucceeds(getDoc(doc(dbBob, 'users', 'bob', 'private', 'info')));
   });
 });

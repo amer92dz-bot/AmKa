@@ -143,6 +143,10 @@ service cloud.firestore {
              data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 40 &&
              (!('username' in data) || data.username == null || isValidUsername(data.username)) &&
              (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('searchFirstName' in data) || (data.searchFirstName is string && data.searchFirstName.size() <= 60)) &&
+             (!('searchLastName' in data) || (data.searchLastName is string && data.searchLastName.size() <= 60)) &&
+             (!('searchFullName' in data) || (data.searchFullName is string && data.searchFullName.size() <= 120)) &&
+             (!('emailHash' in data) || (data.emailHash is string && data.emailHash.matches('^[0-9a-f]{64}$'))) &&
              data.status in ['pending', 'approved', 'rejected', 'suspended', 'deleted'] &&
              data.hideOnlineStatus is bool &&
              data.hideLastSeen is bool &&
@@ -154,13 +158,13 @@ service cloud.firestore {
 
     match /users/{uid} {
       allow get: if isOwner(uid) || isAdmin() || isApprovedMember();
-      allow list: if isAdmin();
+      allow list: if isAdmin() || isApprovedMember();
 
       allow create: if isOwner(uid) && isValidId(uid) &&
                        incoming().uid == request.auth.uid &&
                        incoming().status == 'pending' &&
-                       incoming().keys().hasAll(['uid', 'firstName', 'lastName', 'username', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['uid', 'firstName', 'lastName', 'username', 'photoUrl', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
+                       incoming().keys().hasAll(['uid', 'firstName', 'lastName', 'username', 'searchFirstName', 'searchLastName', 'searchFullName', 'emailHash', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'firstName', 'lastName', 'username', 'photoUrl', 'searchFirstName', 'searchLastName', 'searchFullName', 'emailHash', 'status', 'hideOnlineStatus', 'hideLastSeen', 'registeredAt', 'lastActivityAt', 'updatedAt']) &&
                        isValidUsername(incoming().username) &&
                        getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == request.auth.uid &&
                        isServerNow(incoming().registeredAt) &&
@@ -179,7 +183,7 @@ service cloud.firestore {
                          (isOwner(uid) &&
                           incoming().status == existing().status &&
                           !('deletedAt' in incoming()) &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'username', 'photoUrl', 'hideOnlineStatus', 'hideLastSeen', 'lastActivityAt', 'updatedAt']) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'username', 'photoUrl', 'searchFirstName', 'searchLastName', 'searchFullName', 'emailHash', 'hideOnlineStatus', 'hideLastSeen', 'lastActivityAt', 'updatedAt']) &&
                           (!('username' in incoming().diff(existing()).affectedKeys()) || (
                             isValidUsername(incoming().username) &&
                             getAfter(/databases/$(database)/documents/usernames/$(incoming().username)).data.uid == request.auth.uid &&

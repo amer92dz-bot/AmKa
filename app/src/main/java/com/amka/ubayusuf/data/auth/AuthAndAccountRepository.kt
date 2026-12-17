@@ -133,6 +133,13 @@ class AuthAndAccountRepository(
   private val usernameDirectoryPort: UsernameDirectoryPort =
     FirestoreUsernameDirectoryPort { sparkProvider.firestore },
   private val gatePort: AccountGatePort? = null,
+  private val userSearchPort: UserSearchPort =
+    FirestoreUserSearchPort(
+      firestoreProvider = { sparkProvider.firestore },
+      currentUidProvider = { gatePort?.currentUid() ?: sparkProvider.auth?.currentUser?.uid },
+      currentUsernameProvider = { null },
+      usernameDirectoryPort = usernameDirectoryPort,
+    ),
 ) {
 
   val isFirebaseConfigured: Boolean
@@ -387,6 +394,17 @@ class AuthAndAccountRepository(
       selfUid = selfUid,
       selfUsername = selfUsername,
       rawTargetUsername = rawTargetUsername,
+    )
+
+  suspend fun searchUsers(
+    selfUid: String,
+    selfUsername: String?,
+    rawQuery: String,
+  ): UserSearchOutcome =
+    userSearchPort.searchUsersOutcome(
+      selfUid = selfUid,
+      selfUsername = selfUsername,
+      query = rawQuery,
     )
 
   suspend fun sendPasswordReset(email: String): AmKaResult<Unit> {
@@ -887,6 +905,57 @@ class AuthAndAccountRepository(
     }
   }
 
+  /**
+   * Best-effort silent backfill of normalized searchable fields and SHA-256 emailHash on the
+   * signed-in user's `/users/{uid}` document for legacy accounts created prior to expanded search.
+   */
+  suspend fun backfillSearchFieldsIfNeeded() {
+    val auth = sparkProvider.auth ?: return
+    val db = sparkProvider.firestore ?: return
+    val user = auth.currentUser ?: return
+    runCatching {
+      withContext(Dispatchers.IO) {
+        val uid = user.uid
+        val userRef = db.collection("users").document(uid)
+        val snap = userRef.get().await()
+        if (!snap.exists()) return@withContext
+        val profile = snap.toObject(UserProfileDoc::class.java) ?: return@withContext
+        if (profile.status == UserProfileDoc.STATUS_DELETED || profile.deletedAt != null) {
+          return@withContext
+        }
+        val effectiveEmail =
+          user.email?.trim()?.takeIf { it.isNotBlank() }
+            ?: runCatching {
+              userRef.collection("private").document("info").get().await().getString("email").orEmpty()
+            }.getOrDefault("")
+        val expected =
+          UserSearchNormalization.buildSearchFields(
+            firstName = profile.firstName,
+            lastName = profile.lastName,
+            email = effectiveEmail,
+          )
+        if (
+          profile.searchFirstName != expected.searchFirstName ||
+            profile.searchLastName != expected.searchLastName ||
+            profile.searchFullName != expected.searchFullName ||
+            profile.emailHash != expected.emailHash
+        ) {
+          userRef
+            .update(
+              mapOf(
+                "searchFirstName" to expected.searchFirstName,
+                "searchLastName" to expected.searchLastName,
+                "searchFullName" to expected.searchFullName,
+                "emailHash" to expected.emailHash,
+                "updatedAt" to FieldValue.serverTimestamp(),
+              )
+            )
+            .await()
+        }
+      }
+    }
+  }
+
   private suspend fun ensureIdentityAndDeviceBinding(
     user: FirebaseUser,
     firstName: String?,
@@ -918,10 +987,12 @@ class AuthAndAccountRepository(
         } else if (sec != null) {
           ensurePrivateInfoCreatedIfMissing(db, user, phone)
         }
+        backfillSearchFieldsIfNeeded()
         return AmKaResult.Success(Unit)
       }
 
       if (userSnap.exists()) {
+        backfillSearchFieldsIfNeeded()
         return AmKaResult.Success(Unit)
       }
 
@@ -937,6 +1008,12 @@ class AuthAndAccountRepository(
       saveLocalSignalMaterial(uid, localDeviceId, bundle)
 
       // Batch 1: Atomic registration of users/{uid}, usernames/{username}, securityState/{uid}, deviceBinding, keyBundles/{uid}.
+      val searchFields =
+        UserSearchNormalization.buildSearchFields(
+          firstName = resolvedFirst,
+          lastName = resolvedLast,
+          email = user.email.orEmpty(),
+        )
       val batch1 = db.batch()
       val userPayload =
         mutableMapOf<String, Any?>(
@@ -944,6 +1021,10 @@ class AuthAndAccountRepository(
           "firstName" to resolvedFirst,
           "lastName" to resolvedLast,
           "username" to normalizedUsername,
+          "searchFirstName" to searchFields.searchFirstName,
+          "searchLastName" to searchFields.searchLastName,
+          "searchFullName" to searchFields.searchFullName,
+          "emailHash" to searchFields.emailHash,
           "status" to UserProfileDoc.STATUS_PENDING,
           "hideOnlineStatus" to false,
           "hideLastSeen" to false,

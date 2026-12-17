@@ -16,7 +16,9 @@ import com.amka.ubayusuf.core.preferences.UserPreferences
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
 import com.amka.ubayusuf.data.auth.AccountGateState
 import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
-import com.amka.ubayusuf.data.auth.ContactLookupOutcome
+import com.amka.ubayusuf.data.auth.SearchQueryClassification
+import com.amka.ubayusuf.data.auth.UserSearchNormalization
+import com.amka.ubayusuf.data.auth.UserSearchOutcome
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.AttachmentReadOutcome
@@ -64,6 +66,7 @@ enum class ContactLookupErrorReason {
   BLOCKED_OR_UNAUTHORIZED,
   OWN_USERNAME_REQUIRED,
   INVALID_FORMAT,
+  QUERY_TOO_SHORT,
   GENERIC,
 }
 
@@ -71,6 +74,7 @@ sealed interface ContactLookupUiState {
   data object Idle : ContactLookupUiState
   data object Searching : ContactLookupUiState
   data class Found(val profile: UserProfileDoc) : ContactLookupUiState
+  data class Results(val candidates: List<UserProfileDoc>) : ContactLookupUiState
   data class Error(
     val reason: ContactLookupErrorReason,
     val detail: String? = null,
@@ -152,6 +156,7 @@ class AppViewModel(
   private var lastTypingSentAtMs: Long = 0L
   private var updateDownloadJob: Job? = null
   private var autoUpdateCheckedUid: String? = null
+  private var contactSearchJob: Job? = null
 
   private val gateFlow: StateFlow<AccountGateState> =
     authRepo
@@ -175,6 +180,7 @@ class AppViewModel(
         .collect { uid ->
           if (uid != null) {
             launch { runCatching { authRepo.refreshCurrentUserPhotoUrlSilently() } }
+            launch { runCatching { authRepo.backfillSearchFieldsIfNeeded() } }
           }
         }
     }
@@ -291,6 +297,7 @@ class AppViewModel(
         chatRepo.stopSync()
         activeTarget.value = null
         safetyNumberState.value = null
+        contactSearchJob?.cancel()
         contactLookupStateFlow.value = ContactLookupUiState.Idle
         flowOf(emptyList())
       } else {
@@ -493,42 +500,72 @@ class AppViewModel(
     }
   }
 
-  fun lookupContactByUsername(rawUsername: String) {
+  fun onContactSearchQueryChanged(rawQuery: String) {
+    contactSearchJob?.cancel()
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
-    contactLookupStateFlow.value = ContactLookupUiState.Searching
-    viewModelScope.launch {
-      try {
-        contactLookupStateFlow.value =
-          when (
-            val outcome =
-              authRepo.lookupContactByUsername(
-                selfUid = approved.profile.uid,
-                selfUsername = approved.profile.username,
-                rawTargetUsername = rawUsername,
-              )
-          ) {
-            is ContactLookupOutcome.Found -> ContactLookupUiState.Found(outcome.profile)
-            ContactLookupOutcome.NotFound ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.NOT_FOUND)
-            ContactLookupOutcome.Unapproved ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.UNAPPROVED)
-            ContactLookupOutcome.SelfNotAllowed ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.SELF_NOT_ALLOWED)
-            ContactLookupOutcome.BlockedOrUnauthorized ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.BLOCKED_OR_UNAUTHORIZED)
-            ContactLookupOutcome.OwnUsernameRequired ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.OWN_USERNAME_REQUIRED)
-            ContactLookupOutcome.InvalidFormat ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.INVALID_FORMAT)
-            is ContactLookupOutcome.Error ->
-              ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, outcome.message)
-          }
-      } catch (ce: CancellationException) {
-        throw ce
-      } catch (t: Throwable) {
-        contactLookupStateFlow.value =
-          ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, t.localizedMessage)
+    if (approved.profile.username.isNullOrBlank()) {
+      contactLookupStateFlow.value = ContactLookupUiState.Idle
+      return
+    }
+    val classification = UserSearchNormalization.classifyQuery(rawQuery)
+    if (
+      classification is SearchQueryClassification.TooShort ||
+        classification is SearchQueryClassification.IncompleteEmail
+    ) {
+      contactLookupStateFlow.value = ContactLookupUiState.Idle
+      return
+    }
+    contactSearchJob =
+      viewModelScope.launch {
+        delay(CONTACT_SEARCH_DEBOUNCE_MS)
+        executeContactSearch(approved = approved, rawQuery = rawQuery)
       }
+  }
+
+  fun lookupContactByUsername(rawUsername: String) {
+    contactSearchJob?.cancel()
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    contactSearchJob =
+      viewModelScope.launch {
+        executeContactSearch(approved = approved, rawQuery = rawUsername)
+      }
+  }
+
+  private suspend fun executeContactSearch(
+    approved: AccountGateState.Approved,
+    rawQuery: String,
+  ) {
+    contactLookupStateFlow.value = ContactLookupUiState.Searching
+    try {
+      contactLookupStateFlow.value =
+        when (
+          val outcome =
+            authRepo.searchUsers(
+              selfUid = approved.profile.uid,
+              selfUsername = approved.profile.username,
+              rawQuery = rawQuery,
+            )
+        ) {
+          is UserSearchOutcome.Results ->
+            ContactLookupUiState.Results(outcome.candidates.map { it.toUserProfileDoc() })
+          UserSearchOutcome.OwnUsernameRequired ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.OWN_USERNAME_REQUIRED)
+          UserSearchOutcome.SelfNotAllowed ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.SELF_NOT_ALLOWED)
+          UserSearchOutcome.Unapproved ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.UNAPPROVED)
+          UserSearchOutcome.BlockedOrUnauthorized ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.BLOCKED_OR_UNAUTHORIZED)
+          UserSearchOutcome.QueryTooShort ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.QUERY_TOO_SHORT)
+          is UserSearchOutcome.Error ->
+            ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, outcome.message)
+        }
+    } catch (ce: CancellationException) {
+      throw ce
+    } catch (t: Throwable) {
+      contactLookupStateFlow.value =
+        ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, t.localizedMessage)
     }
   }
 
@@ -573,6 +610,7 @@ class AppViewModel(
   }
 
   fun clearContactLookup() {
+    contactSearchJob?.cancel()
     contactLookupStateFlow.value = ContactLookupUiState.Idle
   }
 
@@ -592,6 +630,7 @@ class AppViewModel(
         onCancelBackgroundNotifications()
         clearTypingIndicator()
         pendingAttachmentDraft.value = null
+        contactSearchJob?.cancel()
         contactLookupStateFlow.value = ContactLookupUiState.Idle
         chatRepo.stopSync()
         activeTarget.value = null
@@ -1078,6 +1117,7 @@ class AppViewModel(
     const val PRESENCE_HEARTBEAT_MS = 45_000L
     const val TYPING_THROTTLE_MS = 2_500L
     const val TYPING_IDLE_CLEAR_MS = 4_000L
+    const val CONTACT_SEARCH_DEBOUNCE_MS = 300L
 
     fun factory(
       prefsRepo: UserPreferencesRepository,

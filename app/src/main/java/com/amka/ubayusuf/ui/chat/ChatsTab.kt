@@ -62,12 +62,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.input.ImeAction
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.data.remote.UserProfileDoc
@@ -86,6 +90,7 @@ fun ChatsTab(
   localContacts: List<LocalContact> = emptyList(),
   contactLookupState: ContactLookupUiState = ContactLookupUiState.Idle,
   onLookupContactByUsername: (String) -> Unit = {},
+  onContactSearchQueryChanged: (String) -> Unit = {},
   onConfirmAddContact: (UserProfileDoc) -> Unit = {},
   onClearContactLookup: () -> Unit = {},
   isSyncDegraded: Boolean = false,
@@ -101,6 +106,18 @@ fun ChatsTab(
     }
   var showAddContactSheet by remember { mutableStateOf(false) }
   var usernameQuery by remember { mutableStateOf("") }
+  var selectedCandidate by remember { mutableStateOf<UserProfileDoc?>(null) }
+
+  LaunchedEffect(contactLookupState) {
+    if (contactLookupState !is ContactLookupUiState.Results) {
+      selectedCandidate = null
+    } else if (
+      selectedCandidate != null &&
+        contactLookupState.candidates.none { it.uid == selectedCandidate?.uid }
+    ) {
+      selectedCandidate = null
+    }
+  }
 
   Box(modifier = modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -284,6 +301,7 @@ fun ChatsTab(
     FloatingActionButton(
       onClick = {
         usernameQuery = ""
+        selectedCandidate = null
         onClearContactLookup()
         showAddContactSheet = true
       },
@@ -309,6 +327,7 @@ fun ChatsTab(
       ModalBottomSheet(
         onDismissRequest = {
           showAddContactSheet = false
+          selectedCandidate = null
           onClearContactLookup()
         },
         sheetState = sheetState,
@@ -361,14 +380,33 @@ fun ChatsTab(
             ) {
               OutlinedTextField(
                 value = usernameQuery,
-                onValueChange = {
-                  usernameQuery = it
-                  if (contactLookupState !is ContactLookupUiState.Idle) {
+                onValueChange = { next ->
+                  usernameQuery = next
+                  selectedCandidate = null
+                  if (next.isBlank() && contactLookupState !is ContactLookupUiState.Idle) {
                     onClearContactLookup()
                   }
+                  onContactSearchQueryChanged(next)
                 },
                 label = { Text(stringResource(R.string.chats_add_contact_username_label)) },
-                leadingIcon = { Icon(Icons.Outlined.AlternateEmail, contentDescription = null) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                  if (usernameQuery.isNotEmpty() && !ownUsername.isNullOrBlank()) {
+                    IconButton(
+                      onClick = {
+                        usernameQuery = ""
+                        selectedCandidate = null
+                        onClearContactLookup()
+                      },
+                      modifier = Modifier.testTag("add_contact_clear_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.chats_add_contact_clear),
+                      )
+                    }
+                  }
+                },
                 singleLine = true,
                 enabled = !ownUsername.isNullOrBlank(),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -388,17 +426,25 @@ fun ChatsTab(
                     usernameQuery.isNotBlank() &&
                     contactLookupState !is ContactLookupUiState.Searching,
                 onClick = { onLookupContactByUsername(usernameQuery) },
-                modifier = Modifier.heightIn(min = 52.dp).testTag("add_contact_search_button"),
+                modifier =
+                  Modifier.heightIn(min = 52.dp)
+                    .testTag("add_contact_search_button"),
               ) {
                 Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.chats_add_contact_search))
               }
             }
+            Text(
+              text = stringResource(R.string.chats_add_contact_search_helper),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 4.dp).testTag("add_contact_search_helper"),
+            )
 
             when (val lookup = contactLookupState) {
               ContactLookupUiState.Idle -> Unit
               ContactLookupUiState.Searching -> {
                 Box(
-                  modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                  modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("add_contact_loading"),
                   contentAlignment = Alignment.Center,
                 ) {
                   CircularProgressIndicator(modifier = Modifier.size(28.dp))
@@ -419,6 +465,8 @@ fun ChatsTab(
                       stringResource(R.string.chats_add_contact_err_own_username_required)
                     ContactLookupErrorReason.INVALID_FORMAT ->
                       stringResource(R.string.auth_err_invalid_username)
+                    ContactLookupErrorReason.QUERY_TOO_SHORT ->
+                      stringResource(R.string.chats_add_contact_err_query_too_short)
                     ContactLookupErrorReason.GENERIC ->
                       lookup.detail ?: stringResource(R.string.chats_add_contact_err_not_found)
                   }
@@ -436,53 +484,102 @@ fun ChatsTab(
                 }
               }
               is ContactLookupUiState.Found -> {
-                val found = lookup.profile
-                Card(
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                  shape = MaterialTheme.shapes.medium,
-                  modifier = Modifier.fillMaxWidth().testTag("add_contact_result_card"),
-                ) {
-                  Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                AddContactConfirmPreviewCard(
+                  profile = lookup.profile,
+                  showBackToResults = false,
+                  onBackToResults = {},
+                  onConfirm = {
+                    showAddContactSheet = false
+                    selectedCandidate = null
+                    onConfirmAddContact(lookup.profile)
+                  },
+                )
+              }
+              is ContactLookupUiState.Results -> {
+                val activeSelection = selectedCandidate
+                if (activeSelection != null) {
+                  AddContactConfirmPreviewCard(
+                    profile = activeSelection,
+                    showBackToResults = lookup.candidates.size > 1,
+                    onBackToResults = { selectedCandidate = null },
+                    onConfirm = {
+                      showAddContactSheet = false
+                      selectedCandidate = null
+                      onConfirmAddContact(activeSelection)
+                    },
+                  )
+                } else if (lookup.candidates.isEmpty()) {
+                  Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = MaterialTheme.shapes.medium,
+                    modifier = Modifier.fillMaxWidth().testTag("add_contact_empty_state"),
                   ) {
-                    Row(
-                      verticalAlignment = Alignment.CenterVertically,
-                      horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                      AmKaAvatar(
-                        uid = found.uid,
-                        displayName = found.fullName,
-                        firstName = found.firstName,
-                        photoUrl = found.photoUrl,
-                        size = 48.dp,
-                      )
-                      Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                          text = found.fullName,
-                          style = MaterialTheme.typography.titleMedium,
-                          maxLines = 1,
-                          overflow = TextOverflow.Ellipsis,
-                        )
-                        found.username?.let { uname ->
-                          Text(
-                            text = "@$uname",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Text(
+                      text = stringResource(R.string.chats_add_contact_no_results),
+                      style = MaterialTheme.typography.bodyMedium,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      textAlign = TextAlign.Center,
+                      modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    )
+                  }
+                } else {
+                  LazyColumn(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .testTag("add_contact_results_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    items(lookup.candidates, key = { it.uid }) { candidate ->
+                      Card(
+                        colors =
+                          CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                          ),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier =
+                          Modifier.fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .clickable { selectedCandidate = candidate }
+                            .testTag("add_contact_result_row_${candidate.uid}"),
+                      ) {
+                        Row(
+                          modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                          AmKaAvatar(
+                            uid = candidate.uid,
+                            displayName = candidate.fullName,
+                            firstName = candidate.firstName,
+                            photoUrl = candidate.photoUrl,
+                            size = 44.dp,
+                          )
+                          Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                              text = candidate.fullName,
+                              style = MaterialTheme.typography.titleMedium,
+                              maxLines = 1,
+                              overflow = TextOverflow.Ellipsis,
+                            )
+                            candidate.username?.takeIf { it.isNotBlank() }?.let { uname ->
+                              Text(
+                                text = "@$uname",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                              )
+                            }
+                          }
+                          Icon(
+                            imageVector = Icons.Rounded.PersonAdd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
                           )
                         }
                       }
-                    }
-                    Button(
-                      onClick = {
-                        showAddContactSheet = false
-                        onConfirmAddContact(found)
-                      },
-                      modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_contact_confirm_button"),
-                    ) {
-                      Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                      Spacer(Modifier.size(8.dp))
-                      Text(stringResource(R.string.chats_add_contact_confirm))
                     }
                   }
                 }
@@ -490,6 +587,75 @@ fun ChatsTab(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun AddContactConfirmPreviewCard(
+  profile: UserProfileDoc,
+  showBackToResults: Boolean,
+  onBackToResults: () -> Unit,
+  onConfirm: () -> Unit,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+    shape = MaterialTheme.shapes.medium,
+    modifier = Modifier.fillMaxWidth().testTag("add_contact_result_card"),
+  ) {
+    Column(
+      modifier = Modifier.padding(14.dp),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      if (showBackToResults) {
+        TextButton(
+          onClick = onBackToResults,
+          modifier = Modifier.heightIn(min = 48.dp).testTag("add_contact_back_to_results_button"),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(Modifier.size(6.dp))
+          Text(stringResource(R.string.chats_add_contact_back_to_results))
+        }
+      }
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        AmKaAvatar(
+          uid = profile.uid,
+          displayName = profile.fullName,
+          firstName = profile.firstName,
+          photoUrl = profile.photoUrl,
+          size = 48.dp,
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = profile.fullName,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          profile.username?.takeIf { it.isNotBlank() }?.let { uname ->
+            Text(
+              text = "@$uname",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+      Button(
+        onClick = onConfirm,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_contact_confirm_button"),
+      ) {
+        Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.size(8.dp))
+        Text(stringResource(R.string.chats_add_contact_confirm))
       }
     }
   }
