@@ -108,6 +108,13 @@
     <string name="chat_status_delivered">تم التسليم</string>
     <string name="chat_status_read">تمت القراءة</string>
     <string name="chat_status_failed">تعذّر الإرسال</string>
+    <string name="chat_err_send_timeout">انتهت مهلة إرسال الرسالة. تحقّق من الاتصال بالإنترنت وحاول مرة أخرى.</string>
+    <string name="chat_err_peer_bundle_unavailable">تعذّر بدء التشفير مع جهة الاتصال هذه. اطلب منها فتح تطبيق AmKa ثم أعد المحاولة.</string>
+    <string name="chat_err_network_unavailable">لا يتوفر اتصال بالشبكة. تحقّق من الإنترنت وأعد المحاولة.</string>
+    <string name="chat_err_identity_changed">تغيّر رقم الأمان لجهة الاتصال. يرجى اعتماد مفتاح الأمان الجديد قبل الإرسال.</string>
+    <string name="chat_err_permission_denied">تم رفض الصلاحية. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.</string>
+    <string name="chat_err_send_generic">تعذّر إرسال الرسالة. يرجى المحاولة مرة أخرى.</string>
+    <string name="chat_sync_retrying">انقطع الاتصال — جارٍ إعادة محاولة مزامنة الرسائل…</string>
     <string name="chat_typing">يكتب الآن…</string>
     <string name="chat_last_seen_just_now">آخر ظهور منذ لحظات</string>
     <string name="chat_last_seen_at">آخر ظهور %1$s</string>

@@ -80,8 +80,20 @@ interface MessageDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun upsert(message: MessageEntity)
 
+  @Query("SELECT * FROM messages WHERE deliveryStatus = :status")
+  suspend fun getMessagesByStatus(status: String): List<MessageEntity>
+
   @Query("UPDATE messages SET deliveryStatus = :newStatus WHERE messageId = :messageId")
   suspend fun updateDeliveryStatus(messageId: String, newStatus: String)
+
+  @Query(
+    "UPDATE messages SET deliveryStatus = :newStatus WHERE messageId IN (:messageIds) AND deliveryStatus = :expectedStatus"
+  )
+  suspend fun updateDeliveryStatusBatch(
+    messageIds: List<String>,
+    expectedStatus: String,
+    newStatus: String,
+  ): Int
 
   @Query("UPDATE messages SET isRead = 1 WHERE conversationId = :conversationId AND isRead = 0")
   suspend fun markConversationMessagesRead(conversationId: String)
@@ -133,6 +145,12 @@ interface SignalKeyDao {
 
   @Query("DELETE FROM signal_prekeys WHERE uid = :uid AND keyId = :keyId")
   suspend fun deletePreKeyById(uid: String, keyId: Int)
+
+  @Query("SELECT * FROM signal_prekeys WHERE uid = :uid AND keyVersion = :keyVersion AND isUploaded = 0 ORDER BY keyId ASC")
+  suspend fun getPendingUploadPreKeys(uid: String, keyVersion: Int): List<SignalPreKeyEntity>
+
+  @Query("UPDATE signal_prekeys SET isUploaded = 1 WHERE uid = :uid AND keyVersion = :keyVersion AND keyId IN (:keyIds)")
+  suspend fun markPreKeysUploaded(uid: String, keyVersion: Int, keyIds: List<Int>)
 
   @Query("DELETE FROM signal_prekeys WHERE uid = :uid AND keyVersion < :minKeyVersion")
   suspend fun deleteStalePreKeys(uid: String, minKeyVersion: Int)

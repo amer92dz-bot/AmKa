@@ -206,6 +206,7 @@ fun AmKaRootContent(
             peerLastSeenAtMs =
               if (peerOverview?.profile?.hideLastSeen == false) peerOverview.lastSeenAtMs else null,
             isPeerTyping = activeConv.isPeerTyping,
+            isSyncDegraded = uiState.isSyncDegraded,
           )
         } else {
           MainShellScreen(
@@ -220,6 +221,7 @@ fun AmKaRootContent(
             themeMode = uiState.preferences.themeMode,
             language = uiState.preferences.language,
             isBusy = uiState.isBusy,
+            isSyncDegraded = uiState.isSyncDegraded,
             errorMessage = resolvedErrorMessage,
             statusMessage = uiState.statusMessage,
             onAcknowledgeAlert = onAcknowledgeAlert,

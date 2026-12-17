@@ -156,6 +156,7 @@ fun ConversationScreen(
   peerIsOnline: Boolean = false,
   peerLastSeenAtMs: Long? = null,
   isPeerTyping: Boolean = false,
+  isSyncDegraded: Boolean = false,
   navigationInsets: WindowInsets = WindowInsets.navigationBars,
   imeInsets: WindowInsets = WindowInsets.ime,
 ) {
@@ -454,6 +455,35 @@ fun ConversationScreen(
           .consumeWindowInsets(innerPadding),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+      if (isSyncDegraded) {
+        Surface(
+          color = MaterialTheme.colorScheme.secondaryContainer,
+          shape = MaterialTheme.shapes.medium,
+          modifier =
+            Modifier.widthIn(max = 600.dp)
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 6.dp)
+              .testTag("conversation_sync_degraded_banner"),
+        ) {
+          Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.WarningAmber,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSecondaryContainer,
+              modifier = Modifier.size(18.dp),
+            )
+            Text(
+              text = stringResource(R.string.chat_sync_retrying),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+          }
+        }
+      }
       if (conversation?.peerIdentityChanged == true) {
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),

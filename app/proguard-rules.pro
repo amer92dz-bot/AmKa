@@ -20,3 +20,24 @@
 -keep public class com.amka.ubayusuf.AmKaApplication
 -keep public class com.amka.ubayusuf.MainActivity
 -keep public class androidx.core.content.FileProvider { *; }
+
+# End-to-end encrypted wire payloads & local encrypted contact list (kotlinx.serialization JSON)
+-keep class com.amka.ubayusuf.core.crypto.Wire** { *; }
+-keep class com.amka.ubayusuf.core.crypto.Wire**$* { *; }
+-keep class com.amka.ubayusuf.core.preferences.LocalContact** { *; }
+-keep class com.amka.ubayusuf.core.preferences.LocalContact**$* { *; }
+
+# Type-safe Navigation Compose @Serializable routes
+-keep class com.amka.ubayusuf.ui.shell.*Route* { *; }
+-keep class com.amka.ubayusuf.ui.shell.*Route*$* { *; }
+
+# Room database & DAO implementations
+-keep class com.amka.ubayusuf.data.local.AmKaDatabase* { *; }
+-keep interface com.amka.ubayusuf.data.local.*Dao { *; }
+-keep class com.amka.ubayusuf.data.local.*Dao_Impl* { *; }
+
+# LibSignal Java/JNI SignalProtocolStore implementation & callbacks
+-keep class com.amka.ubayusuf.core.crypto.SqlCipherSignalProtocolStore { *; }
+-keep interface org.signal.libsignal.protocol.state.** { *; }
+-keep class * implements org.signal.libsignal.protocol.state.SignalProtocolStore { *; }
+

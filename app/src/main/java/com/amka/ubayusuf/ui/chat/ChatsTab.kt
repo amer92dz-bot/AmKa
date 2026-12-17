@@ -88,6 +88,7 @@ fun ChatsTab(
   onLookupContactByUsername: (String) -> Unit = {},
   onConfirmAddContact: (UserProfileDoc) -> Unit = {},
   onClearContactLookup: () -> Unit = {},
+  isSyncDegraded: Boolean = false,
 ) {
   val membersByUid =
     remember(familyOverviews) {
@@ -108,6 +109,32 @@ fun ChatsTab(
         contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
+        if (isSyncDegraded) {
+          item(key = "sync_degraded_banner") {
+            Surface(
+              color = MaterialTheme.colorScheme.secondaryContainer,
+              shape = MaterialTheme.shapes.medium,
+              modifier = Modifier.fillMaxWidth().testTag("sync_degraded_banner"),
+            ) {
+              Row(
+                modifier = Modifier.padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.WarningAmber,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                  text = stringResource(R.string.chat_sync_retrying),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+            }
+          }
+        }
         if (!isLocalVaultReady) {
           item(key = "vault_error_banner") {
             Surface(

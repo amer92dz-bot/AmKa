@@ -5,6 +5,7 @@ import com.google.firebase.FirebaseException
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.concurrent.ExecutionException
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 
 enum class OperationType {
   CREATE,
@@ -21,7 +22,7 @@ sealed interface AmKaResult<out T> {
 }
 
 fun unwrapFirebaseException(t: Throwable): Throwable {
-  if (t is CancellationException) throw t
+  if (t is CancellationException && t !is TimeoutCancellationException) throw t
   return if (t is ExecutionException && t.cause != null) t.cause!! else t
 }
 

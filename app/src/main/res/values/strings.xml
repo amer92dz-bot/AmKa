@@ -108,6 +108,13 @@
     <string name="chat_status_delivered">Delivered</string>
     <string name="chat_status_read">Read</string>
     <string name="chat_status_failed">Failed</string>
+    <string name="chat_err_send_timeout">Message timed out. Check your connection and try again.</string>
+    <string name="chat_err_peer_bundle_unavailable">Could not establish encryption with this contact. Ask them to open AmKa and try again.</string>
+    <string name="chat_err_network_unavailable">Network unavailable. Check your internet connection and retry.</string>
+    <string name="chat_err_identity_changed">Peer safety number changed. Confirm the new identity key before sending.</string>
+    <string name="chat_err_permission_denied">Permission denied. Please sign in again and retry.</string>
+    <string name="chat_err_send_generic">Could not send message. Please try again.</string>
+    <string name="chat_sync_retrying">Connection interrupted — retrying message sync…</string>
     <string name="chat_typing">Typing…</string>
     <string name="chat_last_seen_just_now">Last seen just now</string>
     <string name="chat_last_seen_at">Last seen %1$s</string>

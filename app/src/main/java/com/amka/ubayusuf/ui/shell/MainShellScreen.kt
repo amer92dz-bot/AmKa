@@ -137,6 +137,7 @@ fun MainShellScreen(
   onRetryInstallAfterPermission: () -> Unit = {},
   shouldPromptNotificationPermission: Boolean = false,
   onNotificationPermissionPrompted: () -> Unit = {},
+  isSyncDegraded: Boolean = false,
 ) {
   val context = LocalContext.current
   val navController = rememberNavController()
@@ -356,6 +357,7 @@ fun MainShellScreen(
                 onLookupContactByUsername = onLookupContactByUsername,
                 onConfirmAddContact = onConfirmAddContact,
                 onClearContactLookup = onClearContactLookup,
+                isSyncDegraded = isSyncDegraded,
               )
             }
             composable<AdminRoute> {
@@ -378,6 +380,7 @@ fun MainShellScreen(
                   onLookupContactByUsername = onLookupContactByUsername,
                   onConfirmAddContact = onConfirmAddContact,
                   onClearContactLookup = onClearContactLookup,
+                  isSyncDegraded = isSyncDegraded,
                 )
               }
             }

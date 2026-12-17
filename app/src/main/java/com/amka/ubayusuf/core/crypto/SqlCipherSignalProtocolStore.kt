@@ -227,10 +227,14 @@ class SqlCipherSignalProtocolStore private constructor(
       PreKeyRecord(bytes)
     }
 
-  override fun storePreKey(preKeyId: Int, record: PreKeyRecord) {
+  fun storeGeneratedPreKey(
+    preKeyId: Int,
+    record: PreKeyRecord,
+    keyVersion: Int = identityEntity.keyVersion,
+    isUploaded: Boolean,
+  ) {
     synchronized(storeLock) {
       val bytes = record.serialize()
-      val keyVersion = preKeyVersionMap[preKeyId] ?: identityEntity.keyVersion
       preKeyMap[preKeyId] = bytes
       preKeyVersionMap[preKeyId] = keyVersion
       val entity =
@@ -239,10 +243,20 @@ class SqlCipherSignalProtocolStore private constructor(
           keyVersion = keyVersion,
           keyId = preKeyId,
           recordB64 = encodeB64(bytes),
-          isUploaded = true,
+          isUploaded = isUploaded,
         )
       runBlocking(Dispatchers.IO) { db.signalKeyDao().upsertPreKeys(listOf(entity)) }
     }
+  }
+
+  override fun storePreKey(preKeyId: Int, record: PreKeyRecord) {
+    val keyVersion = synchronized(storeLock) { preKeyVersionMap[preKeyId] ?: identityEntity.keyVersion }
+    storeGeneratedPreKey(
+      preKeyId = preKeyId,
+      record = record,
+      keyVersion = keyVersion,
+      isUploaded = true,
+    )
   }
 
   override fun containsPreKey(preKeyId: Int): Boolean =

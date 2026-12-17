@@ -23,7 +23,9 @@ import com.amka.ubayusuf.data.messaging.AttachmentReadOutcome
 import com.amka.ubayusuf.data.messaging.ChatRelayRepository
 import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
 import com.amka.ubayusuf.data.messaging.MissingLocalSignalIdentityException
+import com.amka.ubayusuf.data.messaging.PeerKeyBundleUnavailableException
 import com.amka.ubayusuf.data.messaging.SafetyNumberInfo
+import com.amka.ubayusuf.data.messaging.SyncHealthStatus
 import com.amka.ubayusuf.data.remote.FamilyMemberOverview
 import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.data.update.ApkPrepareAndInstallOutcome
@@ -34,9 +36,11 @@ import com.amka.ubayusuf.data.update.AppUpdateRepository
 import com.amka.ubayusuf.ui.chat.PendingAttachmentPreview
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -49,7 +53,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.signal.libsignal.protocol.UntrustedIdentityException
 
 enum class ContactLookupErrorReason {
   NOT_FOUND,
@@ -93,6 +99,7 @@ data class AppUiState(
   val isFirebaseConfigured: Boolean = false,
   val isLocalVaultReady: Boolean = false,
   val isBusy: Boolean = false,
+  val isSyncDegraded: Boolean = false,
   val errorMessage: String? = null,
   @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
@@ -108,7 +115,6 @@ data class AppUiState(
 )
 
 private data class FeedbackState(
-  val isBusy: Boolean = false,
   val errorMessage: String? = null,
   @StringRes val errorMessageRes: Int? = null,
   val statusMessage: String? = null,
@@ -132,6 +138,7 @@ class AppViewModel(
 ) : ViewModel() {
 
   private val feedback = MutableStateFlow(FeedbackState())
+  private val activeActionCount = MutableStateFlow(0)
   private val activeTarget = MutableStateFlow<ActiveConversationTarget?>(null)
   private val safetyNumberState = MutableStateFlow<SafetyNumberInfo?>(null)
   private val pendingAttachmentDraft = MutableStateFlow<PendingAttachmentDraft?>(null)
@@ -167,7 +174,7 @@ class AppViewModel(
         .distinctUntilChanged()
         .collect { uid ->
           if (uid != null) {
-            launch { authRepo.refreshCurrentUserPhotoUrlSilently() }
+            launch { runCatching { authRepo.refreshCurrentUserPhotoUrlSilently() } }
           }
         }
     }
@@ -318,7 +325,14 @@ class AppViewModel(
             chatRepo.observePeerTyping(uid, target.peerUid, target.conversationId),
           ) { conv, msgs, isPeerTyping ->
             if (msgs.any { it.senderUid != uid && !it.isRead }) {
-              viewModelScope.launch { chatRepo.markConversationRead(uid, target.conversationId) }
+              viewModelScope.launch {
+                try {
+                  chatRepo.markConversationRead(uid, target.conversationId)
+                } catch (ce: CancellationException) {
+                  throw ce
+                } catch (_: Exception) {
+                }
+              }
             }
             ActiveConversationUi(
               conversationId = target.conversationId,
@@ -350,16 +364,23 @@ class AppViewModel(
       )
     }
 
+  private val feedbackAndBusyFlow =
+    combine(feedback, activeActionCount, chatRepo.syncState) { fb, count, sync ->
+      Triple(fb, count > 0, sync.status == SyncHealthStatus.DEGRADED)
+    }
+
   private val feedbackAndDraftFlow =
     combine(
-      feedback,
+      feedbackAndBusyFlow,
       pendingAttachmentDraft,
       contactLookupStateFlow,
       updateInstallStateFlow,
       showUpdateDialogFlow,
-    ) { fb, draft, lookup, updateState, showUpdateDialog ->
+    ) { fbBusySync, draft, lookup, updateState, showUpdateDialog ->
       FeedbackAndAuxState(
-        feedback = fb,
+        feedback = fbBusySync.first,
+        isBusy = fbBusySync.second,
+        isSyncDegraded = fbBusySync.third,
         pendingAttachment = draft?.preview,
         contactLookupState = lookup,
         updateInstallState = updateState,
@@ -380,7 +401,8 @@ class AppViewModel(
           gateState = gate,
           isFirebaseConfigured = authRepo.isFirebaseConfigured,
           isLocalVaultReady = isVaultOpen,
-          isBusy = aux.feedback.isBusy,
+          isBusy = aux.isBusy,
+          isSyncDegraded = aux.isSyncDegraded,
           errorMessage = aux.feedback.errorMessage,
           errorMessageRes = aux.feedback.errorMessageRes,
           statusMessage = aux.feedback.statusMessage,
@@ -475,31 +497,38 @@ class AppViewModel(
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     contactLookupStateFlow.value = ContactLookupUiState.Searching
     viewModelScope.launch {
-      contactLookupStateFlow.value =
-        when (
-          val outcome =
-            authRepo.lookupContactByUsername(
-              selfUid = approved.profile.uid,
-              selfUsername = approved.profile.username,
-              rawTargetUsername = rawUsername,
-            )
-        ) {
-          is ContactLookupOutcome.Found -> ContactLookupUiState.Found(outcome.profile)
-          ContactLookupOutcome.NotFound ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.NOT_FOUND)
-          ContactLookupOutcome.Unapproved ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.UNAPPROVED)
-          ContactLookupOutcome.SelfNotAllowed ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.SELF_NOT_ALLOWED)
-          ContactLookupOutcome.BlockedOrUnauthorized ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.BLOCKED_OR_UNAUTHORIZED)
-          ContactLookupOutcome.OwnUsernameRequired ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.OWN_USERNAME_REQUIRED)
-          ContactLookupOutcome.InvalidFormat ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.INVALID_FORMAT)
-          is ContactLookupOutcome.Error ->
-            ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, outcome.message)
-        }
+      try {
+        contactLookupStateFlow.value =
+          when (
+            val outcome =
+              authRepo.lookupContactByUsername(
+                selfUid = approved.profile.uid,
+                selfUsername = approved.profile.username,
+                rawTargetUsername = rawUsername,
+              )
+          ) {
+            is ContactLookupOutcome.Found -> ContactLookupUiState.Found(outcome.profile)
+            ContactLookupOutcome.NotFound ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.NOT_FOUND)
+            ContactLookupOutcome.Unapproved ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.UNAPPROVED)
+            ContactLookupOutcome.SelfNotAllowed ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.SELF_NOT_ALLOWED)
+            ContactLookupOutcome.BlockedOrUnauthorized ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.BLOCKED_OR_UNAUTHORIZED)
+            ContactLookupOutcome.OwnUsernameRequired ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.OWN_USERNAME_REQUIRED)
+            ContactLookupOutcome.InvalidFormat ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.INVALID_FORMAT)
+            is ContactLookupOutcome.Error ->
+              ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, outcome.message)
+          }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        contactLookupStateFlow.value =
+          ContactLookupUiState.Error(ContactLookupErrorReason.GENERIC, t.localizedMessage)
+      }
     }
   }
 
@@ -509,28 +538,37 @@ class AppViewModel(
     if (profile.uid.isBlank() || profile.uid == selfUid) return
     val normalizedUsername = profile.username?.trim().orEmpty()
     viewModelScope.launch {
-      prefsRepo.upsertLocalContact(
-        uid = selfUid,
-        contact =
-          LocalContact(
-            uid = profile.uid,
-            username = normalizedUsername,
-            firstName = profile.firstName,
-            lastName = profile.lastName,
-            photoUrl = profile.photoUrl,
-            addedAtMs = System.currentTimeMillis(),
-          ),
-      )
-      contactLookupStateFlow.value = ContactLookupUiState.Idle
-      val convId = chatRepo.openConversation(selfUid, profile.uid, profile.fullName)
-      chatRepo.markConversationRead(selfUid, convId)
-      activeTarget.value =
-        ActiveConversationTarget(
-          conversationId = convId,
-          peerUid = profile.uid,
-          peerName = profile.fullName,
+      activeActionCount.update { it + 1 }
+      try {
+        prefsRepo.upsertLocalContact(
+          uid = selfUid,
+          contact =
+            LocalContact(
+              uid = profile.uid,
+              username = normalizedUsername,
+              firstName = profile.firstName,
+              lastName = profile.lastName,
+              photoUrl = profile.photoUrl,
+              addedAtMs = System.currentTimeMillis(),
+            ),
         )
-      safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, profile.uid)
+        contactLookupStateFlow.value = ContactLookupUiState.Idle
+        val convId = chatRepo.openConversation(selfUid, profile.uid, profile.fullName)
+        chatRepo.markConversationRead(selfUid, convId)
+        activeTarget.value =
+          ActiveConversationTarget(
+            conversationId = convId,
+            peerUid = profile.uid,
+            peerName = profile.fullName,
+          )
+        safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, profile.uid)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      } finally {
+        activeActionCount.update { (it - 1).coerceAtLeast(0) }
+      }
     }
   }
 
@@ -548,16 +586,24 @@ class AppViewModel(
 
   fun signOut() {
     viewModelScope.launch {
-      feedback.value = FeedbackState(isBusy = true)
-      onCancelBackgroundNotifications()
-      clearTypingIndicator()
-      pendingAttachmentDraft.value = null
-      contactLookupStateFlow.value = ContactLookupUiState.Idle
-      chatRepo.stopSync()
-      activeTarget.value = null
-      safetyNumberState.value = null
-      authRepo.signOut()
-      feedback.value = FeedbackState(isBusy = false)
+      activeActionCount.update { it + 1 }
+      try {
+        feedback.value = FeedbackState()
+        onCancelBackgroundNotifications()
+        clearTypingIndicator()
+        pendingAttachmentDraft.value = null
+        contactLookupStateFlow.value = ContactLookupUiState.Idle
+        chatRepo.stopSync()
+        activeTarget.value = null
+        safetyNumberState.value = null
+        authRepo.signOut()
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      } finally {
+        activeActionCount.update { (it - 1).coerceAtLeast(0) }
+      }
     }
   }
 
@@ -592,15 +638,21 @@ class AppViewModel(
         uiState.value.conversations.any { it.peerUid == peerUid }
     if (!isAllowedPeer) return
     viewModelScope.launch {
-      val convId = chatRepo.openConversation(selfUid, peerUid, peerName)
-      chatRepo.markConversationRead(selfUid, convId)
-      activeTarget.value =
-        ActiveConversationTarget(
-          conversationId = convId,
-          peerUid = peerUid,
-          peerName = peerName,
-        )
-      safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, peerUid)
+      try {
+        val convId = chatRepo.openConversation(selfUid, peerUid, peerName)
+        chatRepo.markConversationRead(selfUid, convId)
+        activeTarget.value =
+          ActiveConversationTarget(
+            conversationId = convId,
+            peerUid = peerUid,
+            peerName = peerName,
+          )
+        safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, peerUid)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      }
     }
   }
 
@@ -623,12 +675,17 @@ class AppViewModel(
       activeTypingTarget = target
       lastTypingSentAtMs = now
       viewModelScope.launch {
-        chatRepo.setTypingState(
-          selfUid = approved.profile.uid,
-          peerUid = target.peerUid,
-          conversationId = target.conversationId,
-          isTyping = true,
-        )
+        try {
+          chatRepo.setTypingState(
+            selfUid = approved.profile.uid,
+            peerUid = target.peerUid,
+            conversationId = target.conversationId,
+            isTyping = true,
+          )
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (_: Exception) {
+        }
       }
     }
     typingClearJob?.cancel()
@@ -650,12 +707,17 @@ class AppViewModel(
         ?: lastOnlineSessionProfile?.uid
         ?: return
     viewModelScope.launch {
-      chatRepo.setTypingState(
-        selfUid = selfUid,
-        peerUid = typingTarget.peerUid,
-        conversationId = typingTarget.conversationId,
-        isTyping = false,
-      )
+      try {
+        chatRepo.setTypingState(
+          selfUid = selfUid,
+          peerUid = typingTarget.peerUid,
+          conversationId = typingTarget.conversationId,
+          isTyping = false,
+        )
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (_: Exception) {
+      }
     }
   }
 
@@ -666,30 +728,37 @@ class AppViewModel(
   ) {
     val storage = attachmentStorage ?: LocalAttachmentStorage(context.applicationContext)
     viewModelScope.launch {
-      when (val outcome = storage.readFromContentUri(uri, expectImage)) {
-        is AttachmentReadOutcome.Success -> {
-          val file = outcome.file
-          pendingAttachmentDraft.value =
-            PendingAttachmentDraft(
-              preview =
-                PendingAttachmentPreview(
-                  fileName = file.fileName,
-                  mimeType = file.mimeType,
-                  sizeBytes = file.sizeBytes,
-                  isImage = file.isImage,
-                  previewUri = file.uriString,
-                ),
-              bytes = file.bytes,
-            )
+      try {
+        when (val outcome = storage.readFromContentUri(uri, expectImage)) {
+          is AttachmentReadOutcome.Success -> {
+            val file = outcome.file
+            pendingAttachmentDraft.value =
+              PendingAttachmentDraft(
+                preview =
+                  PendingAttachmentPreview(
+                    fileName = file.fileName,
+                    mimeType = file.mimeType,
+                    sizeBytes = file.sizeBytes,
+                    isImage = file.isImage,
+                    previewUri = file.uriString,
+                  ),
+                bytes = file.bytes,
+              )
+          }
+          AttachmentReadOutcome.TooLarge -> {
+            feedback.value =
+              feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_too_large))
+          }
+          AttachmentReadOutcome.EmptyOrUnreadable -> {
+            feedback.value =
+              feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_read_error))
+          }
         }
-        AttachmentReadOutcome.TooLarge -> {
-          feedback.value =
-            feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_too_large))
-        }
-        AttachmentReadOutcome.EmptyOrUnreadable -> {
-          feedback.value =
-            feedback.value.copy(errorMessage = context.getString(R.string.chat_attachment_read_error))
-        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (_: Throwable) {
+        feedback.value =
+          feedback.value.copy(errorMessageRes = R.string.chat_attachment_read_error)
       }
     }
   }
@@ -752,7 +821,13 @@ class AppViewModel(
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     val target = activeTarget.value ?: return
     viewModelScope.launch {
-      chatRepo.updateConversationExpiry(approved.profile.uid, target.conversationId, expiryMs)
+      try {
+        chatRepo.updateConversationExpiry(approved.profile.uid, target.conversationId, expiryMs)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      }
     }
   }
 
@@ -760,7 +835,13 @@ class AppViewModel(
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     val target = activeTarget.value ?: return
     viewModelScope.launch {
-      safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+      try {
+        safetyNumberState.value = chatRepo.getSafetyNumberInfo(approved.profile.uid, target.peerUid)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      }
     }
   }
 
@@ -937,39 +1018,60 @@ class AppViewModel(
     block: suspend () -> AmKaResult<Unit>,
   ) {
     viewModelScope.launch {
-      feedback.value = FeedbackState(isBusy = true)
-      when (val res = block()) {
-        is AmKaResult.Success ->
-          feedback.value = FeedbackState(isBusy = false, statusMessage = successMessage)
-        is AmKaResult.Error ->
-          feedback.value = resolveErrorFeedback(res)
+      activeActionCount.update { it + 1 }
+      try {
+        when (val res = block()) {
+          is AmKaResult.Success ->
+            feedback.value = FeedbackState(statusMessage = successMessage)
+          is AmKaResult.Error ->
+            feedback.value = resolveErrorFeedback(res)
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      } finally {
+        activeActionCount.update { (it - 1).coerceAtLeast(0) }
       }
     }
   }
 
   private fun resolveErrorFeedback(err: AmKaResult.Error): FeedbackState {
-    val cause = err.cause?.let { unwrapFirebaseException(it) } ?: err.cause
-    if (cause is MissingLocalSignalIdentityException) {
-      authRepo.notifyLocalIdentityChanged()
-      return FeedbackState(
-        isBusy = false,
-        errorMessageRes = R.string.gate_local_identity_missing_error,
-      )
+    val rawCause = err.cause
+    if (rawCause is TimeoutCancellationException) {
+      return FeedbackState(errorMessageRes = R.string.chat_err_send_timeout)
     }
-    val isRecentAuth =
+    val cause = rawCause?.let { unwrapFirebaseException(it) } ?: rawCause
+    return when {
+      cause is MissingLocalSignalIdentityException -> {
+        authRepo.notifyLocalIdentityChanged()
+        FeedbackState(errorMessageRes = R.string.gate_local_identity_missing_error)
+      }
+      cause is PeerKeyBundleUnavailableException ->
+        FeedbackState(errorMessageRes = R.string.chat_err_peer_bundle_unavailable)
+      cause is UntrustedIdentityException ->
+        FeedbackState(errorMessageRes = R.string.chat_err_identity_changed)
       cause is FirebaseAuthRecentLoginRequiredException ||
         (cause is FirebaseFirestoreException &&
           cause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&
           uiState.value.gateState.let {
             it is AccountGateState.NeedsLocalIdentityRecovery || it is AccountGateState.DeviceSuperseded
-          })
-    if (isRecentAuth) {
-      return FeedbackState(
-        isBusy = false,
-        errorMessageRes = R.string.gate_err_recent_auth_required,
-      )
+          }) ->
+        FeedbackState(errorMessageRes = R.string.gate_err_recent_auth_required)
+      cause is FirebaseFirestoreException &&
+        (cause.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
+          cause.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED) ->
+        FeedbackState(errorMessageRes = R.string.chat_err_network_unavailable)
+      cause is IOException ->
+        FeedbackState(errorMessageRes = R.string.chat_err_network_unavailable)
+      err.message.isNotBlank() ->
+        FeedbackState(errorMessage = err.message)
+      cause is FirebaseFirestoreException &&
+        cause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+        FeedbackState(errorMessageRes = R.string.chat_err_permission_denied)
+      else ->
+        FeedbackState(errorMessageRes = R.string.chat_err_send_generic)
     }
-    return FeedbackState(isBusy = false, errorMessage = err.message)
   }
 
   companion object {
@@ -1007,6 +1109,8 @@ class AppViewModel(
 
 private data class FeedbackAndAuxState(
   val feedback: FeedbackState,
+  val isBusy: Boolean,
+  val isSyncDegraded: Boolean,
   val pendingAttachment: PendingAttachmentPreview?,
   val contactLookupState: ContactLookupUiState,
   val updateInstallState: AppUpdateInstallState,
