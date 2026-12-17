@@ -112,6 +112,7 @@ data class AppUiState(
   val contactLookupState: ContactLookupUiState = ContactLookupUiState.Idle,
   val adminDirectory: List<UserProfileDoc> = emptyList(),
   val conversations: List<ConversationEntity> = emptyList(),
+  val messageRequests: List<ConversationEntity> = emptyList(),
   val activeConversation: ActiveConversationUi? = null,
   val pendingAttachment: PendingAttachmentPreview? = null,
   val updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
@@ -303,7 +304,10 @@ class AppViewModel(
       } else {
         chatRepo.startSyncForUser(uid, viewModelScope)
         val peerUids =
-          (contacts.map { it.uid } + convs.map { it.peerUid })
+          (contacts.map { it.uid } +
+            convs
+              .filter { it.requestStatus != ConversationEntity.REQUEST_DECLINED }
+              .map { it.peerUid })
             .filter { it.isNotBlank() && it != uid }
             .distinct()
         authRepo.observeKnownPeerOverviews(
@@ -331,7 +335,8 @@ class AppViewModel(
             chatRepo.observeMessages(uid, target.conversationId),
             chatRepo.observePeerTyping(uid, target.peerUid, target.conversationId),
           ) { conv, msgs, isPeerTyping ->
-            if (msgs.any { it.senderUid != uid && !it.isRead }) {
+            val isIncomingPending = conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+            if (!isIncomingPending && msgs.any { it.senderUid != uid && !it.isRead }) {
               viewModelScope.launch {
                 try {
                   chatRepo.markConversationRead(uid, target.conversationId)
@@ -348,7 +353,7 @@ class AppViewModel(
               conversation = conv,
               messages = msgs,
               safetyNumberInfo = safety,
-              isPeerTyping = isPeerTyping,
+              isPeerTyping = if (isIncomingPending) false else isPeerTyping,
             )
           }
         }
@@ -417,7 +422,15 @@ class AppViewModel(
           localContacts = bundle.contacts,
           contactLookupState = aux.contactLookupState,
           adminDirectory = bundle.adminList,
-          conversations = bundle.conversations,
+          conversations =
+            bundle.conversations.filter {
+              it.requestStatus != ConversationEntity.REQUEST_INCOMING_PENDING &&
+                it.requestStatus != ConversationEntity.REQUEST_DECLINED
+            },
+          messageRequests =
+            bundle.conversations.filter {
+              it.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+            },
           activeConversation = bundle.activeConversation,
           pendingAttachment = aux.pendingAttachment,
           updateInstallState = aux.updateInstallState,
@@ -590,8 +603,18 @@ class AppViewModel(
             ),
         )
         contactLookupStateFlow.value = ContactLookupUiState.Idle
-        val convId = chatRepo.openConversation(selfUid, profile.uid, profile.fullName)
-        chatRepo.markConversationRead(selfUid, convId)
+        val (convId, wasIncomingPending) =
+          chatRepo.prepareAddedContactConversation(selfUid, profile.uid, profile.fullName)
+        if (wasIncomingPending) {
+          chatRepo.acceptMessageRequest(
+            selfUid = selfUid,
+            selfDeviceId = approved.activeDeviceId,
+            peerUid = profile.uid,
+            peerName = profile.fullName,
+          )
+        } else {
+          chatRepo.markConversationRead(selfUid, convId)
+        }
         activeTarget.value =
           ActiveConversationTarget(
             conversationId = convId,
@@ -662,6 +685,7 @@ class AppViewModel(
     val peers =
       (uiState.value.localContacts.map { it.uid } +
         uiState.value.conversations.map { it.peerUid } +
+        uiState.value.messageRequests.map { it.peerUid } +
         uiState.value.familyOverviews.map { it.profile.uid })
         .distinct()
     onCancelBackgroundNotifications()
@@ -672,14 +696,18 @@ class AppViewModel(
   fun openConversation(peerUid: String, peerName: String) {
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     val selfUid = approved.profile.uid
+    val matchingConv =
+      uiState.value.conversations.firstOrNull { it.peerUid == peerUid }
+        ?: uiState.value.messageRequests.firstOrNull { it.peerUid == peerUid }
     val isAllowedPeer =
-      uiState.value.localContacts.any { it.uid == peerUid } ||
-        uiState.value.conversations.any { it.peerUid == peerUid }
+      uiState.value.localContacts.any { it.uid == peerUid } || matchingConv != null
     if (!isAllowedPeer) return
     viewModelScope.launch {
       try {
         val convId = chatRepo.openConversation(selfUid, peerUid, peerName)
-        chatRepo.markConversationRead(selfUid, convId)
+        if (matchingConv?.requestStatus != ConversationEntity.REQUEST_INCOMING_PENDING) {
+          chatRepo.markConversationRead(selfUid, convId)
+        }
         activeTarget.value =
           ActiveConversationTarget(
             conversationId = convId,
@@ -695,6 +723,80 @@ class AppViewModel(
     }
   }
 
+  fun acceptMessageRequest(peerUid: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val selfUid = approved.profile.uid
+    if (peerUid.isBlank() || peerUid == selfUid) return
+    runAction {
+      val overviewProfile =
+        uiState.value.familyOverviews.firstOrNull { it.profile.uid == peerUid }?.profile
+      val fetchedProfile = overviewProfile ?: authRepo.fetchUserProfile(peerUid)
+      val existingName =
+        fetchedProfile?.fullName?.ifBlank { null }
+          ?: activeTarget.value?.takeIf { it.peerUid == peerUid }?.peerName?.ifBlank { null }
+          ?: uiState.value.messageRequests.firstOrNull { it.peerUid == peerUid }?.peerNameSnapshot?.ifBlank { null }
+          ?: peerUid
+      prefsRepo.upsertLocalContact(
+        uid = selfUid,
+        contact =
+          LocalContact(
+            uid = peerUid,
+            username = fetchedProfile?.username?.trim().orEmpty(),
+            firstName = fetchedProfile?.firstName?.ifBlank { null } ?: existingName,
+            lastName = fetchedProfile?.lastName.orEmpty(),
+            photoUrl = fetchedProfile?.photoUrl,
+            addedAtMs = System.currentTimeMillis(),
+          ),
+      )
+      val res =
+        chatRepo.acceptMessageRequest(
+          selfUid = selfUid,
+          selfDeviceId = approved.activeDeviceId,
+          peerUid = peerUid,
+          peerName = existingName,
+        )
+      safetyNumberState.value = chatRepo.getSafetyNumberInfo(selfUid, peerUid)
+      res
+    }
+  }
+
+  fun declineMessageRequest(peerUid: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val selfUid = approved.profile.uid
+    if (peerUid.isBlank() || peerUid == selfUid) return
+    viewModelScope.launch {
+      activeActionCount.update { it + 1 }
+      try {
+        chatRepo.declineMessageRequest(selfUid, peerUid)
+        if (activeTarget.value?.peerUid == peerUid) {
+          closeConversation()
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        feedback.value = resolveErrorFeedback(AmKaResult.Error(t.localizedMessage ?: "", t))
+      } finally {
+        activeActionCount.update { (it - 1).coerceAtLeast(0) }
+      }
+    }
+  }
+
+  fun blockMessageRequest(peerUid: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    val selfUid = approved.profile.uid
+    if (peerUid.isBlank() || peerUid == selfUid) return
+    runAction {
+      val res = authRepo.blockUser(selfUid, peerUid)
+      if (res is AmKaResult.Success) {
+        chatRepo.declineMessageRequest(selfUid, peerUid)
+        if (activeTarget.value?.peerUid == peerUid) {
+          closeConversation()
+        }
+      }
+      res
+    }
+  }
+
   fun closeConversation() {
     clearTypingIndicator()
     pendingAttachmentDraft.value = null
@@ -705,6 +807,10 @@ class AppViewModel(
   fun onComposerDraftChanged(draftText: String) {
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     val target = activeTarget.value ?: return
+    if (uiState.value.activeConversation?.conversation?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING) {
+      clearTypingIndicator()
+      return
+    }
     if (draftText.isBlank()) {
       clearTypingIndicator()
       return

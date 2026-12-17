@@ -60,6 +60,7 @@ class AppContainer(application: Application) {
       databaseProvider = databaseProvider,
       signalIdentityManager = signalIdentityManager,
       attachmentStorage = localAttachmentStorage,
+      prefsRepo = preferencesRepository,
     )
   val appUpdateRepository =
     com.amka.ubayusuf.data.update.AppUpdateRepository(

@@ -52,7 +52,11 @@ object InboundNotificationHelper {
   }
 
   @SuppressLint("MissingPermission")
-  fun postGenericInboundNotification(context: Context, unseenCount: Int): Boolean {
+  fun postGenericInboundNotification(
+    context: Context,
+    unseenCount: Int,
+    requestCount: Int = 0,
+  ): Boolean {
     if (unseenCount <= 0) return false
     ensureMessageNotificationChannel(context)
     if (!canPostNotifications(context)) return false
@@ -70,11 +74,17 @@ object InboundNotificationHelper {
       )
 
     val title = context.getString(R.string.notif_new_message_title)
+    val onlyRequests = requestCount > 0 && requestCount == unseenCount
     val body =
-      if (unseenCount == 1) {
-        context.getString(R.string.notif_new_message_body)
-      } else {
-        context.getString(R.string.notif_new_messages_body, unseenCount)
+      when {
+        onlyRequests && requestCount == 1 ->
+          context.getString(R.string.notif_new_request_body)
+        onlyRequests ->
+          context.getString(R.string.notif_new_requests_body, requestCount)
+        unseenCount == 1 ->
+          context.getString(R.string.notif_new_message_body)
+        else ->
+          context.getString(R.string.notif_new_messages_body, unseenCount)
       }
 
     val notification =

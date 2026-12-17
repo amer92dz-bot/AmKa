@@ -83,6 +83,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     fun wrappedDbIv(scope: String) = stringPreferencesKey("wrapped_db_iv_$scope")
     fun deviceId(scope: String) = stringPreferencesKey("device_id_$scope")
     fun localContacts(scope: String) = stringPreferencesKey("local_contacts_$scope")
+    fun declinedPeerUids(scope: String) = stringPreferencesKey("declined_peer_uids_$scope")
     fun notifiedRelayIds(scope: String) = stringPreferencesKey("notified_relay_ids_$scope")
   }
 
@@ -158,6 +159,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it.remove(Keys.wrappedDbIv(scope))
       it.remove(Keys.deviceId(scope))
       it.remove(Keys.localContacts(scope))
+      it.remove(Keys.declinedPeerUids(scope))
       it.remove(Keys.notifiedRelayIds(scope))
     }
   }
@@ -182,9 +184,59 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     }
   }
 
-  suspend fun clearLocalContacts(uid: String) {
+  suspend fun removeLocalContact(uid: String, peerUid: String) {
     val key = Keys.localContacts(vaultScopeForUid(uid))
-    dataStore.edit { it.remove(key) }
+    dataStore.edit { prefs ->
+      val updated = decodeContacts(prefs[key]).filterNot { it.uid == peerUid }
+      if (updated.isEmpty()) {
+        prefs.remove(key)
+      } else {
+        prefs[key] = jsonCodec.encodeToString(updated)
+      }
+    }
+  }
+
+  suspend fun clearLocalContacts(uid: String) {
+    val scope = vaultScopeForUid(uid)
+    dataStore.edit {
+      it.remove(Keys.localContacts(scope))
+      it.remove(Keys.declinedPeerUids(scope))
+    }
+  }
+
+  fun observeDeclinedPeerUids(uid: String?): Flow<Set<String>> {
+    if (uid.isNullOrBlank()) return kotlinx.coroutines.flow.flowOf(emptySet())
+    val key = Keys.declinedPeerUids(vaultScopeForUid(uid))
+    return dataStore.data.map { prefs -> decodeStringList(prefs[key]).toSet() }
+  }
+
+  suspend fun getDeclinedPeerUids(uid: String): Set<String> {
+    val key = Keys.declinedPeerUids(vaultScopeForUid(uid))
+    return decodeStringList(dataStore.data.first()[key]).toSet()
+  }
+
+  suspend fun addDeclinedPeerUid(uid: String, peerUid: String) {
+    val trimmed = peerUid.trim()
+    if (trimmed.isEmpty()) return
+    val key = Keys.declinedPeerUids(vaultScopeForUid(uid))
+    dataStore.edit { prefs ->
+      val merged = (decodeStringList(prefs[key]) + trimmed).distinct()
+      prefs[key] = jsonCodec.encodeToString(merged)
+    }
+  }
+
+  suspend fun removeDeclinedPeerUid(uid: String, peerUid: String) {
+    val trimmed = peerUid.trim()
+    if (trimmed.isEmpty()) return
+    val key = Keys.declinedPeerUids(vaultScopeForUid(uid))
+    dataStore.edit { prefs ->
+      val updated = decodeStringList(prefs[key]).filterNot { it == trimmed }
+      if (updated.isEmpty()) {
+        prefs.remove(key)
+      } else {
+        prefs[key] = jsonCodec.encodeToString(updated)
+      }
+    }
   }
 
   private fun decodeContacts(raw: String?): List<LocalContact> {

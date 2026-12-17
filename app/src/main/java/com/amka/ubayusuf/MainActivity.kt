@@ -25,6 +25,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
 import com.amka.ubayusuf.data.auth.AccountGateState
+import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.notifications.InboundNotificationScheduler
 import com.amka.ubayusuf.ui.AppUiState
 import com.amka.ubayusuf.ui.AppViewModel
@@ -122,6 +123,9 @@ class MainActivity : ComponentActivity() {
               onMarkNotificationPermissionPrompted = {
                 appViewModel.markNotificationPermissionPrompted()
               },
+              onAcceptMessageRequest = appViewModel::acceptMessageRequest,
+              onDeclineMessageRequest = appViewModel::declineMessageRequest,
+              onBlockMessageRequest = appViewModel::blockMessageRequest,
             )
           }
         }
@@ -170,6 +174,9 @@ fun AmKaRootContent(
   onOpenUnknownSourcesSettings: () -> Unit = {},
   onRetryInstallAfterPermission: () -> Unit = {},
   onMarkNotificationPermissionPrompted: () -> Unit = {},
+  onAcceptMessageRequest: (String) -> Unit = {},
+  onDeclineMessageRequest: (String) -> Unit = {},
+  onBlockMessageRequest: (String) -> Unit = {},
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -182,6 +189,8 @@ fun AmKaRootContent(
           val peerOverview =
             uiState.familyOverviews.firstOrNull { it.profile.uid == activeConv.peerUid }
           val peerProfile = peerOverview?.profile
+          val isIncomingRequest =
+            activeConv.conversation?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
           ConversationScreen(
             selfUid = gate.profile.uid,
             peerName = activeConv.peerName,
@@ -204,11 +213,21 @@ fun AmKaRootContent(
             peerUid = activeConv.peerUid,
             peerFirstName = peerProfile?.firstName,
             peerPhotoUrl = peerProfile?.photoUrl,
-            peerIsOnline = peerOverview?.isOnline == true && peerOverview.profile.hideOnlineStatus == false,
+            peerIsOnline =
+              !isIncomingRequest &&
+                peerOverview?.isOnline == true &&
+                peerOverview.profile.hideOnlineStatus == false,
             peerLastSeenAtMs =
-              if (peerOverview?.profile?.hideLastSeen == false) peerOverview.lastSeenAtMs else null,
-            isPeerTyping = activeConv.isPeerTyping,
+              if (!isIncomingRequest && peerOverview?.profile?.hideLastSeen == false) {
+                peerOverview.lastSeenAtMs
+              } else {
+                null
+              },
+            isPeerTyping = !isIncomingRequest && activeConv.isPeerTyping,
             isSyncDegraded = uiState.isSyncDegraded,
+            onAcceptRequest = { onAcceptMessageRequest(activeConv.peerUid) },
+            onDeclineRequest = { onDeclineMessageRequest(activeConv.peerUid) },
+            onBlockRequest = { onBlockMessageRequest(activeConv.peerUid) },
           )
         } else {
           MainShellScreen(
@@ -253,6 +272,7 @@ fun AmKaRootContent(
             onRetryInstallAfterPermission = onRetryInstallAfterPermission,
             shouldPromptNotificationPermission = !uiState.preferences.notificationPermissionPrompted,
             onNotificationPermissionPrompted = onMarkNotificationPermissionPrompted,
+            messageRequests = uiState.messageRequests,
           )
         }
       }

@@ -169,6 +169,77 @@ class AmKaDatabaseMigrationTest {
     }
   }
 
+  private fun seedV5Database(dbName: String) {
+    helper.createDatabase(dbName, 5).apply {
+      execSQL(
+        """
+        INSERT INTO signal_identities (
+          uid, deviceId, keyVersion, registrationId, identityKeyPairB64, identityKeyPubB64,
+          signedPreKeyId, signedPreKeyRecordB64, kyberPreKeyId, kyberPreKeyRecordB64, createdAtMs
+        ) VALUES (
+          'uid_alice', 'dev_alice_1', 2, 4242, 'idPairB64==', 'idPubB64==',
+          7, 'spkRecB64==', 99, 'kyberRecB64==', 1700000001000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_prekeys (uid, keyVersion, keyId, recordB64, isUploaded)
+        VALUES ('uid_alice', 2, 101, 'otkRec101==', 1)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO signal_sessions (uid, remoteName, deviceId, recordB64, updatedAtMs)
+        VALUES ('uid_alice', 'uid_bob', 1, 'sessionRecB64==', 1700000002000)
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO conversations (
+          conversationId, peerUid, peerNameSnapshot, lastMessagePreview,
+          lastMessageAtMs, unreadCount, peerIdentityChanged, defaultExpiryMs
+        ) VALUES (
+          'uid_alice_uid_bob', 'uid_bob', 'Bob Karim', 'Salam alaikum',
+          1700000003000, 1, 0, 604800000
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO messages (
+          messageId, conversationId, senderUid, recipientUid, bodyText,
+          mediaType, localMediaPath, deliveryStatus, sentAtMs, expiresAtMs, isRead, signalMsgType
+        ) VALUES (
+          'msg_1', 'uid_alice_uid_bob', 'uid_bob', 'uid_alice', 'Salam alaikum',
+          'image/jpeg', '/data/vault/img_1.jpg', 'delivered', 1700000003000, 1700604803000, 0, 3
+        )
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO pending_deletions (uid, phase, knownPeerUidsCsv, startedAtMs, lastError)
+        VALUES ('uid_alice', 'TOMBSTONE_PENDING', 'uid_bob,uid_carol', 1700000004000, 'network timeout')
+        """.trimIndent()
+      )
+      execSQL(
+        """
+        INSERT INTO pending_inbound (
+          messageId, relayDocId, senderUid, recipientUid, conversationId, signalMsgType,
+          bodyText, sentAtMs, expiresAtEpochMs, expiresInMs, identityChanged, keyVersion,
+          hasAttachment, attachmentFileName, attachmentMimeType, attachmentSizeBytes,
+          attachmentAesKeyB64, attachmentChunkCount, receivedAtMs, attemptCount, lastAttemptAtMs
+        ) VALUES (
+          'pending_v5', 'pending_v5', 'uid_bob', 'uid_alice', 'uid_alice_uid_bob', 3,
+          'Staged v5 payload', 1700000005000, 1700604805000, 604800000, 0, 2,
+          0, NULL, NULL, 0, NULL, 0, 1700000005100, 1, 1700000005200
+        )
+        """.trimIndent()
+      )
+      close()
+    }
+  }
+
   @Test
   fun `migrate 3 to 4 validates schema and preserves all key tables and rows`() = runTest {
     val dbName = "migration_test_3_4.db"
@@ -181,7 +252,7 @@ class AmKaDatabaseMigrationTest {
 
     val migratedDb =
       Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
-        .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         .allowMainThreadQueries()
         .build()
 
@@ -208,6 +279,7 @@ class AmKaDatabaseMigrationTest {
       assertEquals("uid_alice_uid_bob", conversations.single().conversationId)
       assertEquals("Bob Karim", conversations.single().peerNameSnapshot)
       assertEquals(1, conversations.single().unreadCount)
+      assertEquals(ConversationEntity.REQUEST_NONE, conversations.single().requestStatus)
 
       val messages = migratedDb.messageDao().observeMessages("uid_alice_uid_bob").first()
       assertEquals(1, messages.size)
@@ -239,12 +311,12 @@ class AmKaDatabaseMigrationTest {
 
       val migratedDb =
         Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
-          .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+          .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
           .allowMainThreadQueries()
           .build()
 
       try {
-        assertEquals(5, migratedDb.openHelper.readableDatabase.version)
+        assertEquals(6, migratedDb.openHelper.readableDatabase.version)
         assertNotNull(migratedDb.signalKeyDao().getIdentity("uid_alice"))
         assertEquals(1, migratedDb.messageDao().observeMessages("uid_alice_uid_bob").first().size)
         assertNotNull(migratedDb.pendingDeletionDao().getByUid("uid_alice"))
@@ -292,7 +364,46 @@ class AmKaDatabaseMigrationTest {
     }
 
   @Test
-  fun `AmKaDatabaseProvider opens existing v3 vault at v5 via MIGRATION_3_4 and MIGRATION_4_5 without data loss`() =
+  fun `migrate 5 to 6 validates schema adds requestStatus and preserves existing rows`() =
+    runTest {
+      val dbName = "migration_test_5_6.db"
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      context.deleteDatabase(dbName)
+
+      seedV5Database(dbName)
+
+      helper.runMigrationsAndValidate(dbName, 6, true, MIGRATION_5_6).close()
+
+      val migratedDb =
+        Room.databaseBuilder(context, AmKaDatabase::class.java, dbName)
+          .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+          .allowMainThreadQueries()
+          .build()
+
+      try {
+        assertEquals(6, migratedDb.openHelper.readableDatabase.version)
+        val convs = migratedDb.conversationDao().observeConversations().first()
+        assertEquals(1, convs.size)
+        assertEquals("uid_alice_uid_bob", convs.single().conversationId)
+        assertEquals("Bob Karim", convs.single().peerNameSnapshot)
+        assertEquals(ConversationEntity.REQUEST_NONE, convs.single().requestStatus)
+
+        assertNotNull(migratedDb.signalKeyDao().getIdentity("uid_alice"))
+        assertEquals(1, migratedDb.signalKeyDao().getPreKeys("uid_alice", 2).size)
+        assertEquals(1, migratedDb.signalSessionDao().getAllSessions("uid_alice").size)
+        assertEquals(1, migratedDb.messageDao().observeMessages("uid_alice_uid_bob").first().size)
+        assertNotNull(migratedDb.pendingDeletionDao().getByUid("uid_alice"))
+        val pendingInbound = migratedDb.pendingInboundDao().getById("pending_v5")
+        assertNotNull(pendingInbound)
+        assertEquals("Staged v5 payload", pendingInbound?.bodyText)
+      } finally {
+        migratedDb.close()
+        context.deleteDatabase(dbName)
+      }
+    }
+
+  @Test
+  fun `AmKaDatabaseProvider opens existing v3 vault at v6 via MIGRATION_3_4 MIGRATION_4_5 and MIGRATION_5_6 without data loss`() =
     runTest {
       val context = ApplicationProvider.getApplicationContext<Context>()
       val uid = "uid_alice"
@@ -319,9 +430,12 @@ class AmKaDatabaseMigrationTest {
 
       try {
         val db = provider.getDatabaseForUser(uid)
-        assertEquals(5, db.openHelper.readableDatabase.version)
+        assertEquals(6, db.openHelper.readableDatabase.version)
         assertNotNull(db.signalKeyDao().getIdentity(uid))
         assertEquals(1, db.signalSessionDao().getAllSessions(uid).size)
+        val convs = db.conversationDao().observeConversations().first()
+        assertEquals(1, convs.size)
+        assertEquals(ConversationEntity.REQUEST_NONE, convs.single().requestStatus)
         assertEquals(1, db.messageDao().observeMessages("uid_alice_uid_bob").first().size)
         assertNotNull(db.pendingDeletionDao().getByUid(uid))
         assertTrue(db.pendingInboundDao().getPendingForRecipient(uid).isEmpty())

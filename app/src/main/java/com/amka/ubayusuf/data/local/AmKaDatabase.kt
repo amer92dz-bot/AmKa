@@ -26,7 +26,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
     PendingDeletionEntity::class,
     PendingInboundEntity::class,
   ],
-  version = 5,
+  version = 6,
   exportSchema = true,
 )
 abstract class AmKaDatabase : RoomDatabase() {
@@ -84,6 +84,14 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
   }
 }
 
+val MIGRATION_5_6 = object : Migration(5, 6) {
+  override fun migrate(db: SupportSQLiteDatabase) {
+    db.execSQL(
+      "ALTER TABLE `conversations` ADD COLUMN `requestStatus` TEXT NOT NULL DEFAULT 'none'"
+    )
+  }
+}
+
 /**
  * Provides strictly per-user isolated Room + SQLCipher encrypted vaults.
  *
@@ -131,7 +139,7 @@ class AmKaDatabaseProvider(
         val built =
           Room.databaseBuilder(context.applicationContext, AmKaDatabase::class.java, dbName)
             .openHelperFactory(factory)
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
         // Trigger immediate SQLite/SQLCipher key verification while passphrase is live.
         built.openHelper.writableDatabase

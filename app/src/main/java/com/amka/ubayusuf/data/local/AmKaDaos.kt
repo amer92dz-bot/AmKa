@@ -60,6 +60,12 @@ interface ConversationDao {
   @Query("UPDATE conversations SET defaultExpiryMs = :expiryMs WHERE conversationId = :conversationId")
   suspend fun updateDefaultExpiry(conversationId: String, expiryMs: Long)
 
+  @Query("UPDATE conversations SET requestStatus = :requestStatus WHERE conversationId = :conversationId")
+  suspend fun updateRequestStatus(conversationId: String, requestStatus: String)
+
+  @Query("DELETE FROM conversations WHERE conversationId = :conversationId")
+  suspend fun deleteById(conversationId: String)
+
   @Query("DELETE FROM conversations")
   suspend fun clearAll()
 }
@@ -118,6 +124,14 @@ interface MessageDao {
     "SELECT COUNT(*) FROM messages WHERE conversationId = :conversationId AND senderUid != :selfUid AND isRead = 0"
   )
   suspend fun countUnreadInbound(conversationId: String, selfUid: String): Int
+
+  @Query(
+    "SELECT localMediaPath FROM messages WHERE conversationId = :conversationId AND localMediaPath IS NOT NULL AND localMediaPath != ''"
+  )
+  suspend fun getMediaPathsForConversation(conversationId: String): List<String>
+
+  @Query("DELETE FROM messages WHERE conversationId = :conversationId")
+  suspend fun deleteByConversationId(conversationId: String): Int
 
   @Query("DELETE FROM messages WHERE expiresAtMs <= :nowMs")
   suspend fun deleteExpired(nowMs: Long): Int
@@ -266,6 +280,9 @@ interface PendingInboundDao {
 
   @Query("DELETE FROM pending_inbound WHERE messageId = :messageId")
   suspend fun deleteById(messageId: String): Int
+
+  @Query("DELETE FROM pending_inbound WHERE recipientUid = :recipientUid AND senderUid = :senderUid")
+  suspend fun deleteForPeer(recipientUid: String, senderUid: String): Int
 
   @Query("DELETE FROM pending_inbound")
   suspend fun clearAll()

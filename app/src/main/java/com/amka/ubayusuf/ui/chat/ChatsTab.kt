@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
@@ -94,6 +95,7 @@ fun ChatsTab(
   onConfirmAddContact: (UserProfileDoc) -> Unit = {},
   onClearContactLookup: () -> Unit = {},
   isSyncDegraded: Boolean = false,
+  messageRequests: List<ConversationEntity> = emptyList(),
 ) {
   val membersByUid =
     remember(familyOverviews) {
@@ -105,6 +107,7 @@ fun ChatsTab(
       localContacts.filter { it.uid !in existingPeerUids }
     }
   var showAddContactSheet by remember { mutableStateOf(false) }
+  var showMessageRequestsSheet by remember { mutableStateOf(false) }
   var usernameQuery by remember { mutableStateOf("") }
   var selectedCandidate by remember { mutableStateOf<UserProfileDoc?>(null) }
 
@@ -193,6 +196,15 @@ fun ChatsTab(
                 modifier = Modifier.padding(14.dp),
               )
             }
+          }
+        }
+
+        if (messageRequests.isNotEmpty()) {
+          item(key = "message_requests_entry") {
+            MessageRequestsEntryRow(
+              requestsCount = messageRequests.size,
+              onClick = { showMessageRequestsSheet = true },
+            )
           }
         }
 
@@ -590,6 +602,79 @@ fun ChatsTab(
       }
     }
   }
+
+  if (showMessageRequestsSheet) {
+    val windowScope = rememberAmKaWindowScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ProvideAmKaWindowScope(windowScope) {
+      ModalBottomSheet(
+        onDismissRequest = { showMessageRequestsSheet = false },
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+      ) {
+        ProvideAmKaWindowScope(windowScope) {
+          Column(
+            modifier =
+              Modifier.fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp)
+                .testTag("message_requests_sheet"),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(
+              modifier = Modifier.padding(horizontal = 4.dp),
+              verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+              Text(
+                text = stringResource(R.string.chats_message_requests_title),
+                style = MaterialTheme.typography.titleLarge,
+              )
+              Text(
+                text = stringResource(R.string.chats_message_requests_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
+
+            if (messageRequests.isEmpty()) {
+              Text(
+                text = stringResource(R.string.chats_message_requests_empty),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+              )
+            } else {
+              LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                items(messageRequests, key = { it.conversationId }) { req ->
+                  val peerOverview = membersByUid[req.peerUid]
+                  val peerProfile = peerOverview?.profile
+                  val displayName =
+                    peerProfile?.fullName?.ifBlank { null }
+                      ?: req.peerNameSnapshot.ifBlank { req.peerUid }
+                  MessageRequestRow(
+                    conversation = req,
+                    displayName = displayName,
+                    username = peerProfile?.username,
+                    firstName = peerProfile?.firstName,
+                    photoUrl = peerProfile?.photoUrl,
+                    onClick = {
+                      showMessageRequestsSheet = false
+                      onOpenChatWithMember(req.peerUid, displayName)
+                    },
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 @Composable
@@ -826,6 +911,8 @@ private fun ConversationRow(
           val previewText =
             when {
               conversation.lastMessagePreview.isNotBlank() -> conversation.lastMessagePreview
+              conversation.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING ->
+                stringResource(R.string.chats_request_sent_badge)
               isOnline -> stringResource(R.string.family_status_online)
               lastSeenAtMs != null -> formatLastSeenText(lastSeenAtMs)
               else -> stringResource(R.string.chats_no_messages_yet)
@@ -845,6 +932,20 @@ private fun ConversationRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
           ) {
+            if (conversation.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING) {
+              Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.testTag("conversation_pending_badge_${conversation.peerUid}"),
+              ) {
+                Text(
+                  text = stringResource(R.string.chats_request_sent_badge),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+              }
+            }
             if (conversation.peerIdentityChanged) {
               Icon(
                 imageVector = Icons.Rounded.WarningAmber,
@@ -858,6 +959,147 @@ private fun ConversationRow(
             }
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun MessageRequestsEntryRow(
+  requestsCount: Int,
+  onClick: () -> Unit,
+) {
+  Card(
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+    shape = MaterialTheme.shapes.medium,
+    modifier =
+      Modifier.fillMaxWidth()
+        .heightIn(min = 56.dp)
+        .clickable(onClick = onClick)
+        .testTag("chats_message_requests_row"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(44.dp),
+      ) {
+        Box(contentAlignment = Alignment.Center) {
+          Icon(
+            imageVector = Icons.Rounded.MarkChatUnread,
+            contentDescription = stringResource(R.string.chats_message_requests_title),
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = stringResource(R.string.chats_message_requests_title),
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onSecondaryContainer,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = stringResource(R.string.chats_message_requests_subtitle),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Badge(modifier = Modifier.testTag("chats_message_requests_badge")) {
+        Text(requestsCount.toString())
+      }
+    }
+  }
+}
+
+@Composable
+private fun MessageRequestRow(
+  conversation: ConversationEntity,
+  displayName: String,
+  username: String?,
+  firstName: String?,
+  photoUrl: String?,
+  onClick: () -> Unit,
+) {
+  val timeText =
+    remember(conversation.lastMessageAtMs) {
+      if (conversation.lastMessageAtMs <= 0L) ""
+      else DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(conversation.lastMessageAtMs))
+    }
+  Card(
+    colors =
+      CardDefaults.cardColors(
+        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+      ),
+    shape = MaterialTheme.shapes.medium,
+    modifier =
+      Modifier.fillMaxWidth()
+        .heightIn(min = 56.dp)
+        .clickable(onClick = onClick)
+        .testTag("message_request_row_${conversation.peerUid}"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      AmKaAvatar(
+        uid = conversation.peerUid,
+        displayName = displayName,
+        firstName = firstName,
+        photoUrl = photoUrl,
+        size = 46.dp,
+      )
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text(
+            text = displayName,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+          )
+          if (timeText.isNotEmpty()) {
+            Text(
+              text = timeText,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        if (!username.isNullOrBlank()) {
+          Text(
+            text = "@$username",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        if (conversation.lastMessagePreview.isNotBlank()) {
+          Text(
+            text = conversation.lastMessagePreview,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+      if (conversation.unreadCount > 0) {
+        Badge { Text(conversation.unreadCount.toString()) }
       }
     }
   }

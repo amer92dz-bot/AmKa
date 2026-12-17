@@ -220,9 +220,27 @@
     <string name="notif_new_message_title">AmKa</string>
     <string name="notif_new_message_body">رسالة جديدة</string>
     <string name="notif_new_messages_body">%1$d رسائل جديدة</string>
+    <string name="notif_new_request_body">طلب مراسلة جديد</string>
+    <string name="notif_new_requests_body">%1$d طلبات مراسلة جديدة</string>
     <string name="notif_permission_rationale_title">تفعيل إشعارات الرسائل</string>
     <string name="notif_permission_rationale_body">اسمح لتطبيق AmKa بتنبيهك عند وصول رسائل مشفّرة جديدة أثناء إغلاق التطبيق. يظل محتوى الرسائل خاصاً ولا يظهر في الإشعارات.</string>
     <string name="notif_permission_enable">سماح</string>
     <string name="notif_permission_open_settings">الإعدادات</string>
     <string name="notif_permission_dismiss">لاحقاً</string>
+
+    <!-- Message Requests & Mutual Contact Approval -->
+    <string name="chats_message_requests_title">طلبات المراسلة</string>
+    <string name="chats_message_requests_subtitle">رسائل من أعضاء لم تضفهم إلى جهات اتصالك بعد</string>
+    <string name="chats_message_requests_empty">لا توجد طلبات مراسلة معلّقة.</string>
+    <string name="chats_request_sent_badge">تم إرسال الطلب</string>
+    <string name="chat_outgoing_pending_banner">تم إرسال طلب المراسلة • بانتظار قبول %1$s</string>
+    <string name="chat_incoming_request_title">طلب مراسلة</string>
+    <string name="chat_incoming_request_body">%1$s ليس ضمن جهات اتصالك. تظل إشعارات القراءة وحالة الاتصال مخفية حتى تقبل الطلب.</string>
+    <string name="chat_incoming_request_prompt">اقبل هذا الطلب للتمكّن من الرد</string>
+    <string name="chat_request_accept">قبول</string>
+    <string name="chat_request_decline">رفض</string>
+    <string name="chat_request_block">حظر</string>
+    <string name="chat_request_block_confirm_title">حظر %1$s؟</string>
+    <string name="chat_request_block_confirm_body">سيمنع ذلك %1$s من مراسلتك أو رؤية ملفك، وسيحذف هذا الطلب من جهازك.</string>
+    <string name="chat_request_block_confirm_action">حظر المستخدم</string>
 </resources>

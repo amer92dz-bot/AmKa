@@ -34,7 +34,13 @@ data class WireMessageEnvelope(
   val expiresInMs: Long,
   val keyVersion: Int = 1,
   val attachment: WireAttachmentMetadata? = null,
-)
+  val kind: String = KIND_CHAT,
+) {
+  companion object {
+    const val KIND_CHAT = "chat"
+    const val KIND_CONTACT_ACCEPT = "contact_accept"
+  }
+}
 
 data class PeerPreKeyMaterial(
   val peerUid: String,

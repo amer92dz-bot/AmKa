@@ -220,9 +220,27 @@
     <string name="notif_new_message_title">AmKa</string>
     <string name="notif_new_message_body">New message</string>
     <string name="notif_new_messages_body">%1$d new messages</string>
+    <string name="notif_new_request_body">New message request</string>
+    <string name="notif_new_requests_body">%1$d new message requests</string>
     <string name="notif_permission_rationale_title">Enable message notifications</string>
     <string name="notif_permission_rationale_body">Allow AmKa to alert you when new encrypted messages arrive while the app is closed. Message contents stay private.</string>
     <string name="notif_permission_enable">Allow</string>
     <string name="notif_permission_open_settings">Settings</string>
     <string name="notif_permission_dismiss">Later</string>
+
+    <!-- Message Requests & Mutual Contact Approval -->
+    <string name="chats_message_requests_title">Message Requests</string>
+    <string name="chats_message_requests_subtitle">Messages from members you haven\'t added yet</string>
+    <string name="chats_message_requests_empty">No pending message requests.</string>
+    <string name="chats_request_sent_badge">Request sent</string>
+    <string name="chat_outgoing_pending_banner">Message request sent • Waiting for %1$s to accept</string>
+    <string name="chat_incoming_request_title">Message Request</string>
+    <string name="chat_incoming_request_body">%1$s is not in your contacts. Read receipts and presence stay hidden until you accept.</string>
+    <string name="chat_incoming_request_prompt">Accept this request to reply</string>
+    <string name="chat_request_accept">Accept</string>
+    <string name="chat_request_decline">Decline</string>
+    <string name="chat_request_block">Block</string>
+    <string name="chat_request_block_confirm_title">Block %1$s?</string>
+    <string name="chat_request_block_confirm_body">This will prevent %1$s from contacting you or viewing your profile, and remove this request from your device.</string>
+    <string name="chat_request_block_confirm_action">Block User</string>
 </resources>

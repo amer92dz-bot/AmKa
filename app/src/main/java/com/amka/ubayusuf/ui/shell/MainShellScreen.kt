@@ -139,6 +139,7 @@ fun MainShellScreen(
   shouldPromptNotificationPermission: Boolean = false,
   onNotificationPermissionPrompted: () -> Unit = {},
   isSyncDegraded: Boolean = false,
+  messageRequests: List<ConversationEntity> = emptyList(),
 ) {
   val context = LocalContext.current
   val navController = rememberNavController()
@@ -360,6 +361,7 @@ fun MainShellScreen(
                 onConfirmAddContact = onConfirmAddContact,
                 onClearContactLookup = onClearContactLookup,
                 isSyncDegraded = isSyncDegraded,
+                messageRequests = messageRequests,
               )
             }
             composable<AdminRoute> {
@@ -384,6 +386,7 @@ fun MainShellScreen(
                   onConfirmAddContact = onConfirmAddContact,
                   onClearContactLookup = onClearContactLookup,
                   isSyncDegraded = isSyncDegraded,
+                  messageRequests = messageRequests,
                 )
               }
             }

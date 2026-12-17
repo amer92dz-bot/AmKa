@@ -16,6 +16,7 @@ import com.amka.ubayusuf.core.firebase.AmKaResult
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.OperationType
 import com.amka.ubayusuf.core.firebase.handleFirestoreError
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
 import com.amka.ubayusuf.data.local.AmKaDatabase
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.data.local.ConversationEntity
@@ -751,6 +752,7 @@ class ChatRelayRepository(
   private val signalEngine: SignalMessagingEngine = SignalMessagingEngine(),
   private val remotePort: ChatRelayRemotePort = FirestoreChatRelayRemotePort(sparkProvider),
   private val attachmentStorage: LocalAttachmentStorage? = null,
+  private val prefsRepo: UserPreferencesRepository? = null,
 ) {
   private val cryptoMutex = Mutex()
   private val listenerRegsLock = Any()
@@ -836,6 +838,28 @@ class ChatRelayRepository(
       .distinctUntilChanged()
   }
 
+  private sealed interface InboundDecryptionOutcome {
+    data class StagedChat(val pending: PendingInboundEntity) : InboundDecryptionOutcome
+    data object ConsumedControlOrDeclined : InboundDecryptionOutcome
+    data object IgnoredOrFailed : InboundDecryptionOutcome
+  }
+
+  private suspend fun isKnownApprovedContact(selfUid: String, peerUid: String): Boolean {
+    val repo = prefsRepo ?: return true
+    return repo.getLocalContacts(selfUid).any { it.uid == peerUid }
+  }
+
+  private suspend fun isPeerDeclined(
+    localDb: AmKaDatabase,
+    selfUid: String,
+    peerUid: String,
+    conversationId: String,
+  ): Boolean {
+    if (prefsRepo?.getDeclinedPeerUids(selfUid)?.contains(peerUid) == true) return true
+    return localDb.conversationDao().getConversation(conversationId)?.requestStatus ==
+      ConversationEntity.REQUEST_DECLINED
+  }
+
   suspend fun openConversation(
     selfUid: String,
     peerUid: String,
@@ -847,11 +871,59 @@ class ChatRelayRepository(
       openConversationInternal(db, selfUid, peerUid, peerName)
     }
 
+  suspend fun prepareAddedContactConversation(
+    selfUid: String,
+    peerUid: String,
+    peerName: String,
+  ): Pair<String, Boolean> =
+    withContext(Dispatchers.IO) {
+      val db = databaseProvider.getDatabaseForUser(selfUid)
+      cleanupExpiredMessages(selfUid, includeOrphanSweep = false)
+      prefsRepo?.removeDeclinedPeerUid(selfUid, peerUid)
+      val conversationId = ConversationEntity.canonicalConversationId(selfUid, peerUid)
+      val existing = db.conversationDao().getConversation(conversationId)
+      when {
+        existing == null -> {
+          db.conversationDao().upsert(
+            ConversationEntity(
+              conversationId = conversationId,
+              peerUid = peerUid,
+              peerNameSnapshot = peerName,
+              requestStatus = ConversationEntity.REQUEST_OUTGOING_PENDING,
+            )
+          )
+          conversationId to false
+        }
+        existing.requestStatus == ConversationEntity.REQUEST_DECLINED -> {
+          db.conversationDao().upsert(
+            existing.copy(
+              peerNameSnapshot = peerName.ifBlank { existing.peerNameSnapshot },
+              requestStatus = ConversationEntity.REQUEST_OUTGOING_PENDING,
+            )
+          )
+          conversationId to false
+        }
+        existing.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING -> {
+          if (peerName.isNotBlank() && existing.peerNameSnapshot != peerName) {
+            db.conversationDao().upsert(existing.copy(peerNameSnapshot = peerName))
+          }
+          conversationId to true
+        }
+        else -> {
+          if (peerName.isNotBlank() && existing.peerNameSnapshot != peerName) {
+            db.conversationDao().upsert(existing.copy(peerNameSnapshot = peerName))
+          }
+          conversationId to false
+        }
+      }
+    }
+
   private suspend fun openConversationInternal(
     db: AmKaDatabase,
     selfUid: String,
     peerUid: String,
     peerName: String,
+    initialRequestStatus: String = ConversationEntity.REQUEST_NONE,
   ): String {
     val conversationId = ConversationEntity.canonicalConversationId(selfUid, peerUid)
     val existing = db.conversationDao().getConversation(conversationId)
@@ -861,6 +933,7 @@ class ChatRelayRepository(
           conversationId = conversationId,
           peerUid = peerUid,
           peerNameSnapshot = peerName,
+          requestStatus = initialRequestStatus,
         )
       )
     } else if (peerName.isNotBlank() && existing.peerNameSnapshot != peerName) {
@@ -875,6 +948,12 @@ class ChatRelayRepository(
   ) =
     withContext(Dispatchers.IO) {
       val db = runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull() ?: return@withContext
+      val conv = db.conversationDao().getConversation(conversationId)
+      if (conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING ||
+        conv?.requestStatus == ConversationEntity.REQUEST_DECLINED
+      ) {
+        return@withContext
+      }
       val unread = db.messageDao().getUnreadInboundMessages(conversationId, selfUid)
       db.conversationDao().markRead(conversationId)
       db.messageDao().markConversationMessagesRead(conversationId)
@@ -889,6 +968,132 @@ class ChatRelayRepository(
         )
       }
     }
+
+  suspend fun acceptMessageRequest(
+    selfUid: String,
+    selfDeviceId: String,
+    peerUid: String,
+    peerName: String,
+  ): AmKaResult<Unit> =
+    withContext(Dispatchers.IO) {
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: run {
+            _missingLocalIdentityUid.value = selfUid
+            return@withContext AmKaResult.Error("", MissingLocalSignalIdentityException())
+          }
+      prefsRepo?.removeDeclinedPeerUid(selfUid, peerUid)
+      val conversationId = ConversationEntity.canonicalConversationId(selfUid, peerUid)
+      var unreadInbound: List<MessageEntity> = emptyList()
+
+      localDb.withTransaction {
+        val existing = localDb.conversationDao().getConversation(conversationId)
+        unreadInbound = localDb.messageDao().getUnreadInboundMessages(conversationId, selfUid)
+        if (existing != null) {
+          localDb.conversationDao().upsert(
+            existing.copy(
+              peerNameSnapshot = peerName.ifBlank { existing.peerNameSnapshot },
+              requestStatus = ConversationEntity.REQUEST_NONE,
+              unreadCount = 0,
+            )
+          )
+        } else {
+          localDb.conversationDao().upsert(
+            ConversationEntity(
+              conversationId = conversationId,
+              peerUid = peerUid,
+              peerNameSnapshot = peerName,
+              requestStatus = ConversationEntity.REQUEST_NONE,
+            )
+          )
+        }
+        localDb.messageDao().markConversationMessagesRead(conversationId)
+      }
+
+      if (remotePort.isAvailable) {
+        unreadInbound.forEach { msg ->
+          emitDeliveryAck(
+            senderUid = msg.senderUid,
+            fromUid = selfUid,
+            messageId = msg.messageId,
+            ackType = DeliveryAckDoc.ACK_READ,
+          )
+        }
+        runCatching {
+          sendContactAcceptSignal(
+            selfUid = selfUid,
+            selfDeviceId = selfDeviceId,
+            peerUid = peerUid,
+            conversationId = conversationId,
+          )
+        }
+      }
+      AmKaResult.Success(Unit)
+    }
+
+  suspend fun declineMessageRequest(
+    selfUid: String,
+    peerUid: String,
+  ) =
+    withContext(Dispatchers.IO) {
+      prefsRepo?.removeLocalContact(selfUid, peerUid)
+      prefsRepo?.addDeclinedPeerUid(selfUid, peerUid)
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull() ?: return@withContext
+      val conversationId = ConversationEntity.canonicalConversationId(selfUid, peerUid)
+      var mediaPaths: List<String> = emptyList()
+      localDb.withTransaction {
+        mediaPaths = localDb.messageDao().getMediaPathsForConversation(conversationId)
+        localDb.messageDao().deleteByConversationId(conversationId)
+        localDb.pendingInboundDao().deleteForPeer(selfUid, peerUid)
+        localDb.conversationDao().deleteById(conversationId)
+      }
+      if (attachmentStorage != null && mediaPaths.isNotEmpty()) {
+        for (path in mediaPaths.distinct()) {
+          val stillReferenced = localDb.messageDao().countMessagesReferencingMedia(path) > 0
+          if (!stillReferenced) {
+            attachmentStorage.deleteUserAttachmentFile(selfUid, path)
+          }
+        }
+      }
+    }
+
+  private suspend fun sendContactAcceptSignal(
+    selfUid: String,
+    selfDeviceId: String,
+    peerUid: String,
+    conversationId: String,
+  ) {
+    val nowMs = System.currentTimeMillis()
+    val controlId = "accept_${UUID.randomUUID()}"
+    val ttlMs = ConversationEntity.MIN_SPARK_RELAY_MS
+    val encrypted =
+      encryptWithSessionEstablishment(selfUid, peerUid) { keyVersion ->
+        WireMessageEnvelope(
+          msgId = controlId,
+          senderUid = selfUid,
+          text = "",
+          sentAtMs = nowMs,
+          expiresInMs = ttlMs,
+          keyVersion = keyVersion,
+          kind = WireMessageEnvelope.KIND_CONTACT_ACCEPT,
+        )
+      }
+    remotePort.uploadRelayMessage(
+      OutboundRelayUpload(
+        messageId = controlId,
+        senderUid = selfUid,
+        recipientUid = peerUid,
+        conversationId = conversationId,
+        senderDeviceId = selfDeviceId,
+        signalMsgType = encrypted.signalMsgType,
+        ciphertext = encrypted.ciphertext,
+        chunkCount = 0,
+        status = RelayMessageDoc.STATUS_READY,
+        expiresAtEpochMs = nowMs + ttlMs,
+      )
+    )
+  }
 
   suspend fun updateConversationExpiry(
     selfUid: String,
@@ -1039,7 +1244,10 @@ class ChatRelayRepository(
             return@withContext AmKaResult.Error("", MissingLocalSignalIdentityException())
           }
       cleanupExpiredMessages(selfUid, includeOrphanSweep = false)
-      val conversationId = openConversationInternal(localDb, selfUid, peerUid, peerName)
+      val initialStatus =
+        if (isKnownApprovedContact(selfUid, peerUid)) ConversationEntity.REQUEST_NONE
+        else ConversationEntity.REQUEST_OUTGOING_PENDING
+      val conversationId = openConversationInternal(localDb, selfUid, peerUid, peerName, initialStatus)
       val conv = localDb.conversationDao().getConversation(conversationId)
       val ttlMs =
         (expiryMsOverride ?: conv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS)
@@ -1162,7 +1370,10 @@ class ChatRelayRepository(
             return@withContext AmKaResult.Error("", MissingLocalSignalIdentityException())
           }
       cleanupExpiredMessages(selfUid, includeOrphanSweep = false)
-      val conversationId = openConversationInternal(localDb, selfUid, peerUid, peerName)
+      val initialStatus =
+        if (isKnownApprovedContact(selfUid, peerUid)) ConversationEntity.REQUEST_NONE
+        else ConversationEntity.REQUEST_OUTGOING_PENDING
+      val conversationId = openConversationInternal(localDb, selfUid, peerUid, peerName, initialStatus)
       val conv = localDb.conversationDao().getConversation(conversationId)
       val ttlMs =
         (expiryMsOverride ?: conv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS)
@@ -1603,20 +1814,22 @@ class ChatRelayRepository(
           return@withContext
         }
 
-        val stagedPending: PendingInboundEntity? =
+        val outcome: InboundDecryptionOutcome =
           cryptoMutex.withLock {
             // Re-check inside crypto lock before consuming ratchet state.
-            localDb.pendingInboundDao().getById(messageId)?.let { return@withLock it }
+            localDb.pendingInboundDao().getById(messageId)?.let {
+              return@withLock InboundDecryptionOutcome.StagedChat(it)
+            }
             if (localDb.messageDao().getMessage(messageId) != null) {
               runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-              return@withLock null
+              return@withLock InboundDecryptionOutcome.IgnoredOrFailed
             }
 
             val store =
               getOrOpenStoreLocked(selfUid)
                 ?: run {
                   _missingLocalIdentityUid.value = selfUid
-                  return@withLock null
+                  return@withLock InboundDecryptionOutcome.IgnoredOrFailed
                 }
 
             val decrypted =
@@ -1630,22 +1843,61 @@ class ChatRelayRepository(
               } catch (_: DuplicateMessageException) {
                 val pendingOnDup = localDb.pendingInboundDao().getById(messageId)
                 if (pendingOnDup != null) {
-                  return@withLock pendingOnDup
+                  return@withLock InboundDecryptionOutcome.StagedChat(pendingOnDup)
                 }
                 // Only delete relay doc if pending_inbound has nothing awaiting completion.
                 runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
-                return@withLock null
+                return@withLock InboundDecryptionOutcome.IgnoredOrFailed
               } catch (ce: CancellationException) {
                 throw ce
               } catch (e: Exception) {
                 Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
-                return@withLock null
+                return@withLock InboundDecryptionOutcome.IgnoredOrFailed
               }
 
             val env = decrypted.envelope
             if (env.senderUid != senderUid) {
               Log.w("AmKaRelay", "Rejected envelope sender mismatch: ${env.senderUid} != $senderUid")
-              return@withLock null
+              return@withLock InboundDecryptionOutcome.IgnoredOrFailed
+            }
+
+            val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
+            val isContact = isKnownApprovedContact(selfUid, senderUid)
+            val isDeclined = !isContact && isPeerDeclined(localDb, selfUid, senderUid, conversationId)
+
+            if (env.kind == WireMessageEnvelope.KIND_CONTACT_ACCEPT) {
+              localDb.withTransaction {
+                val existing = localDb.conversationDao().getConversation(conversationId)
+                if (!isDeclined && (existing?.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING || isContact)) {
+                  if (existing != null) {
+                    if (existing.requestStatus != ConversationEntity.REQUEST_NONE) {
+                      localDb.conversationDao().upsert(
+                        existing.copy(requestStatus = ConversationEntity.REQUEST_NONE)
+                      )
+                    }
+                  } else if (isContact) {
+                    val peerName =
+                      localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == senderUid }
+                        ?.let { "${it.firstName} ${it.lastName}".trim() }
+                        ?.ifBlank { null }
+                        ?: senderUid
+                    localDb.conversationDao().upsert(
+                      ConversationEntity(
+                        conversationId = conversationId,
+                        peerUid = senderUid,
+                        peerNameSnapshot = peerName,
+                        requestStatus = ConversationEntity.REQUEST_NONE,
+                      )
+                    )
+                  }
+                }
+              }
+              return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
+            }
+
+            if (isDeclined) {
+              Log.i("AmKaRelay", "Dropped inbound message $messageId from declined peer $senderUid")
+              return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
             }
 
             val attachmentMeta = env.attachment
@@ -1660,12 +1912,11 @@ class ChatRelayRepository(
                   "AmKaRelay",
                   "Rejected invalid attachment metadata for $messageId: chunkCount=${item.chunkCount}"
                 )
-                return@withLock null
+                return@withLock InboundDecryptionOutcome.IgnoredOrFailed
               }
             }
 
             val nowMs = System.currentTimeMillis()
-            val conversationId = ConversationEntity.canonicalConversationId(selfUid, senderUid)
             val pending =
               PendingInboundEntity(
                 messageId = messageId,
@@ -1693,18 +1944,28 @@ class ChatRelayRepository(
 
             // Persist decrypted payload atomically into SQLCipher Room before any chunk download or prekey network I/O.
             localDb.pendingInboundDao().insertIfAbsent(pending)
-            localDb.pendingInboundDao().getById(messageId) ?: pending
+            val stored = localDb.pendingInboundDao().getById(messageId) ?: pending
+            InboundDecryptionOutcome.StagedChat(stored)
           }
 
-        if (stagedPending != null) {
-          finalizePendingInboundItem(
-            selfUid = selfUid,
-            localDb = localDb,
-            pending = stagedPending,
-            relayDocIdOverride = item.docId,
-          )
-          // Replenish / retry pending OTK uploads outside cryptoMutex after inbound consumption.
-          replenishPreKeysIfNeeded(selfUid)
+        when (outcome) {
+          is InboundDecryptionOutcome.StagedChat -> {
+            finalizePendingInboundItem(
+              selfUid = selfUid,
+              localDb = localDb,
+              pending = outcome.pending,
+              relayDocIdOverride = item.docId,
+            )
+            // Replenish / retry pending OTK uploads outside cryptoMutex after inbound consumption.
+            replenishPreKeysIfNeeded(selfUid)
+          }
+          InboundDecryptionOutcome.ConsumedControlOrDeclined -> {
+            runCatching {
+              remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount)
+            }
+            replenishPreKeysIfNeeded(selfUid)
+          }
+          InboundDecryptionOutcome.IgnoredOrFailed -> Unit
         }
       } finally {
         inFlightInboundIds.remove(messageId)
@@ -1721,6 +1982,13 @@ class ChatRelayRepository(
     val relayDocId = relayDocIdOverride ?: pending.relayDocId
 
     if (localDb.messageDao().getMessage(messageId) != null) {
+      localDb.pendingInboundDao().deleteById(messageId)
+      runCatching { remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount) }
+      return true
+    }
+
+    val isContactPreCheck = isKnownApprovedContact(selfUid, pending.senderUid)
+    if (!isContactPreCheck && isPeerDeclined(localDb, selfUid, pending.senderUid, pending.conversationId)) {
       localDb.pendingInboundDao().deleteById(messageId)
       runCatching { remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount) }
       return true
@@ -1815,9 +2083,29 @@ class ChatRelayRepository(
         }
       }
 
+    val isContactFinal = isKnownApprovedContact(selfUid, pending.senderUid)
+    val isDeclinedFinal =
+      !isContactFinal && isPeerDeclined(localDb, selfUid, pending.senderUid, conversationId)
+    var wasDeclinedInTx = false
+    var wasInserted = false
+    var resolvedRequestStatus = ConversationEntity.REQUEST_NONE
+
     localDb.withTransaction {
+      if (isDeclinedFinal) {
+        wasDeclinedInTx = true
+        localDb.pendingInboundDao().deleteById(messageId)
+        return@withTransaction
+      }
       if (localDb.messageDao().getMessage(messageId) == null) {
         val existingConv = localDb.conversationDao().getConversation(conversationId)
+        resolvedRequestStatus =
+          when (existingConv?.requestStatus) {
+            ConversationEntity.REQUEST_NONE -> ConversationEntity.REQUEST_NONE
+            ConversationEntity.REQUEST_OUTGOING_PENDING -> ConversationEntity.REQUEST_NONE
+            else ->
+              if (isContactFinal) ConversationEntity.REQUEST_NONE
+              else ConversationEntity.REQUEST_INCOMING_PENDING
+          }
         val peerName =
           existingConv?.peerNameSnapshot?.ifBlank { null }
             ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == pending.senderUid }
@@ -1840,6 +2128,7 @@ class ChatRelayRepository(
             signalMsgType = pending.signalMsgType,
           )
         )
+        wasInserted = true
 
         val unread = (existingConv?.unreadCount ?: 0) + 1
         localDb.conversationDao().upsert(
@@ -1852,18 +2141,32 @@ class ChatRelayRepository(
             unreadCount = unread,
             peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || pending.identityChanged,
             defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
+            requestStatus = resolvedRequestStatus,
           )
         )
       }
       localDb.pendingInboundDao().deleteById(messageId)
     }
 
-    emitDeliveryAck(
-      senderUid = pending.senderUid,
-      fromUid = selfUid,
-      messageId = messageId,
-      ackType = DeliveryAckDoc.ACK_DELIVERED,
-    )
+    if (wasDeclinedInTx) {
+      if (localMediaPath != null && attachmentStorage != null) {
+        val stillReferenced = localDb.messageDao().countMessagesReferencingMedia(localMediaPath) > 0
+        if (!stillReferenced) {
+          attachmentStorage.deleteUserAttachmentFile(selfUid, localMediaPath)
+        }
+      }
+      runCatching { remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount) }
+      return true
+    }
+
+    if (wasInserted && resolvedRequestStatus != ConversationEntity.REQUEST_INCOMING_PENDING) {
+      emitDeliveryAck(
+        senderUid = pending.senderUid,
+        fromUid = selfUid,
+        messageId = messageId,
+        ackType = DeliveryAckDoc.ACK_DELIVERED,
+      )
+    }
     runCatching {
       remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount)
     }

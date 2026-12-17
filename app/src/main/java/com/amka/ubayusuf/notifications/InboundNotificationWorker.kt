@@ -18,6 +18,7 @@ import kotlinx.coroutines.tasks.await
 data class RelayNotificationMeta(
   val messageId: String,
   val sentAtMs: Long = 0L,
+  val senderUid: String = "",
 )
 
 interface RelayInboxNotificationPort {
@@ -38,6 +39,7 @@ class FirestoreRelayInboxNotificationPort(
       RelayNotificationMeta(
         messageId = doc.id,
         sentAtMs = doc.getTimestamp(FIELD_SENT_AT)?.toDate()?.time ?: 0L,
+        senderUid = doc.getString(FIELD_SENDER_UID).orEmpty(),
       )
     }
   }
@@ -47,6 +49,7 @@ class FirestoreRelayInboxNotificationPort(
     const val SUBCOLLECTION_INBOX = "inbox"
     const val FIELD_STATUS = "status"
     const val FIELD_SENT_AT = "sentAt"
+    const val FIELD_SENDER_UID = "senderUid"
 
     fun buildReadyInboxQuery(db: FirebaseFirestore, uid: String, limit: Int): Query {
       return db.collection(COLLECTION_RELAY)
@@ -108,10 +111,32 @@ class InboundRelayNotificationRunner(
       return ListenableWorker.Result.success()
     }
 
+    val knownContacts = prefsRepo.getLocalContacts(signedInUid).mapTo(HashSet()) { it.uid }
+    val declinedPeers = prefsRepo.getDeclinedPeerUids(signedInUid)
+    val filteredUnseen =
+      unseen.filter { item ->
+        if (item.messageId.startsWith("accept_")) {
+          false
+        } else {
+          val sender = item.senderUid
+          sender.isBlank() || sender in knownContacts || sender !in declinedPeers
+        }
+      }
+    if (filteredUnseen.isEmpty()) {
+      prefsRepo.recordNotifiedRelayIds(signedInUid, unseen.map { it.messageId })
+      return ListenableWorker.Result.success()
+    }
+
+    val requestCount =
+      filteredUnseen.count { item ->
+        item.senderUid.isNotBlank() && item.senderUid !in knownContacts
+      }
+
     val posted =
       InboundNotificationHelper.postGenericInboundNotification(
         context = context,
-        unseenCount = unseen.size,
+        unseenCount = filteredUnseen.size,
+        requestCount = requestCount,
       )
     if (posted) {
       prefsRepo.recordNotifiedRelayIds(signedInUid, unseen.map { it.messageId })

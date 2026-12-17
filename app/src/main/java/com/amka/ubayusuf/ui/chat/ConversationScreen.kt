@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
@@ -159,14 +160,24 @@ fun ConversationScreen(
   isSyncDegraded: Boolean = false,
   navigationInsets: WindowInsets = WindowInsets.navigationBars,
   imeInsets: WindowInsets = WindowInsets.ime,
+  onAcceptRequest: () -> Unit = {},
+  onDeclineRequest: () -> Unit = {},
+  onBlockRequest: () -> Unit = {},
 ) {
   BackHandler(onBack = onBack)
+
+  val isIncomingRequest = conversation?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+  val isOutgoingPending = conversation?.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING
+  val effectivePeerIsOnline = if (isIncomingRequest) false else peerIsOnline
+  val effectivePeerLastSeenAtMs = if (isIncomingRequest) null else peerLastSeenAtMs
+  val effectiveIsPeerTyping = if (isIncomingRequest) false else isPeerTyping
 
   var draft by rememberSaveable { mutableStateOf("") }
   var showOverflowMenu by remember { mutableStateOf(false) }
   var showAttachMenu by remember { mutableStateOf(false) }
   var showExpiryDialog by remember { mutableStateOf(false) }
   var showSafetyDialog by remember { mutableStateOf(false) }
+  var showBlockConfirmDialog by remember { mutableStateOf(false) }
   var fullscreenImageMessage by remember { mutableStateOf<MessageEntity?>(null) }
   val listState = rememberLazyListState()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -285,7 +296,7 @@ fun ConversationScreen(
                   size = 38.dp,
                   modifier = Modifier.testTag("conversation_peer_avatar"),
                 )
-                if (peerIsOnline) {
+                if (effectivePeerIsOnline) {
                   Box(
                     modifier =
                       Modifier.align(Alignment.BottomEnd)
@@ -327,18 +338,18 @@ fun ConversationScreen(
                 }
                 val subtitleText =
                   when {
-                    isPeerTyping -> stringResource(R.string.chat_typing)
-                    peerIsOnline -> stringResource(R.string.family_status_online)
-                    peerLastSeenAtMs != null -> formatLastSeenText(peerLastSeenAtMs)
+                    effectiveIsPeerTyping -> stringResource(R.string.chat_typing)
+                    effectivePeerIsOnline -> stringResource(R.string.family_status_online)
+                    effectivePeerLastSeenAtMs != null -> formatLastSeenText(effectivePeerLastSeenAtMs)
                     safetyNumberInfo?.verified == true -> stringResource(R.string.chat_verified_badge)
                     else -> stringResource(R.string.chat_e2ee_badge)
                   }
                 val subtitleColor =
                   when {
                     conversation?.peerIdentityChanged == true -> MaterialTheme.colorScheme.error
-                    isPeerTyping -> MaterialTheme.colorScheme.primary
-                    peerIsOnline -> onlineDotColor
-                    peerLastSeenAtMs != null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    effectiveIsPeerTyping -> MaterialTheme.colorScheme.primary
+                    effectivePeerIsOnline -> onlineDotColor
+                    effectivePeerLastSeenAtMs != null -> MaterialTheme.colorScheme.onSurfaceVariant
                     else -> MaterialTheme.colorScheme.primary
                   }
                 Row(
@@ -484,6 +495,51 @@ fun ConversationScreen(
           }
         }
       }
+      if (isIncomingRequest) {
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+          shape = MaterialTheme.shapes.medium,
+          modifier =
+            Modifier.widthIn(max = 600.dp)
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+              .testTag("conversation_request_banner"),
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+          ) {
+            Text(
+              text = stringResource(R.string.chat_incoming_request_title),
+              style = MaterialTheme.typography.titleSmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Text(
+              text = stringResource(R.string.chat_incoming_request_body, peerName),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+          }
+        }
+      } else if (isOutgoingPending) {
+        Surface(
+          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+          shape = MaterialTheme.shapes.medium,
+          modifier =
+            Modifier.widthIn(max = 600.dp)
+              .fillMaxWidth()
+              .padding(horizontal = 12.dp, vertical = 6.dp)
+              .testTag("conversation_outgoing_pending_banner"),
+        ) {
+          Text(
+            text = stringResource(R.string.chat_outgoing_pending_banner, peerName),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          )
+        }
+      }
+
       if (conversation?.peerIdentityChanged == true) {
         Card(
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -603,7 +659,7 @@ fun ConversationScreen(
         }
       }
 
-      // Composer anchored strictly at the bottom of the Column, directly above navigation bar / IME.
+      // Composer or incoming Message Request decision bar anchored strictly at bottom.
       Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -617,145 +673,215 @@ fun ConversationScreen(
             thickness = 0.5.dp,
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
           )
-          AnimatedVisibility(visible = pendingAttachment != null) {
-            pendingAttachment?.let { attachment ->
-              ComposerAttachmentPreviewCard(
-                attachment = attachment,
-                onClear = onClearPendingAttachment,
+          if (isIncomingRequest) {
+            Column(
+              modifier =
+                Modifier.widthIn(max = 600.dp)
+                  .fillMaxWidth()
+                  .padding(horizontal = 14.dp, vertical = 12.dp)
+                  .testTag("conversation_request_action_bar"),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              Text(
+                text = stringResource(R.string.chat_incoming_request_prompt),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
               )
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                OutlinedButton(
+                  enabled = !isBusy,
+                  onClick = { showBlockConfirmDialog = true },
+                  colors =
+                    ButtonDefaults.outlinedButtonColors(
+                      contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                  modifier =
+                    Modifier.weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("request_block_button"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.chat_request_block),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                OutlinedButton(
+                  enabled = !isBusy,
+                  onClick = onDeclineRequest,
+                  modifier =
+                    Modifier.weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("request_decline_button"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.chat_request_decline),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Button(
+                  enabled = !isBusy,
+                  onClick = onAcceptRequest,
+                  modifier =
+                    Modifier.weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("request_accept_button"),
+                ) {
+                  Text(
+                    text = stringResource(R.string.chat_request_accept),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              }
             }
-          }
-          Row(
-            modifier =
-              Modifier.widthIn(max = 600.dp)
-                .fillMaxWidth()
-                .testTag("conversation_composer_bar")
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Box {
-              IconButton(
-                enabled = !isBusy,
-                onClick = { showAttachMenu = true },
-                modifier = Modifier.size(48.dp).testTag("attach_file_button"),
+          } else {
+            AnimatedVisibility(visible = pendingAttachment != null) {
+              pendingAttachment?.let { attachment ->
+                ComposerAttachmentPreviewCard(
+                  attachment = attachment,
+                  onClear = onClearPendingAttachment,
+                )
+              }
+            }
+            Row(
+              modifier =
+                Modifier.widthIn(max = 600.dp)
+                  .fillMaxWidth()
+                  .testTag("conversation_composer_bar")
+                  .padding(horizontal = 10.dp, vertical = 10.dp),
+              verticalAlignment = Alignment.Bottom,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Box {
+                IconButton(
+                  enabled = !isBusy,
+                  onClick = { showAttachMenu = true },
+                  modifier = Modifier.size(48.dp).testTag("attach_file_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.AttachFile,
+                    contentDescription = stringResource(R.string.chat_attach),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                DropdownMenu(
+                  expanded = showAttachMenu,
+                  onDismissRequest = { showAttachMenu = false },
+                  modifier = Modifier.testTag("attachment_picker_menu"),
+                ) {
+                  ProvideAmKaWindowScope(windowScope) {
+                    DropdownMenuItem(
+                      leadingIcon = {
+                        Icon(
+                          imageVector = Icons.Rounded.Image,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                        )
+                      },
+                      text = {
+                        Text(
+                          text = stringResource(R.string.chat_attach_image),
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                      },
+                      onClick = {
+                        showAttachMenu = false
+                        photoPickerLauncher?.launch(
+                          PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                      },
+                      modifier = Modifier.testTag("attach_option_image"),
+                    )
+                    DropdownMenuItem(
+                      leadingIcon = {
+                        Icon(
+                          imageVector = Icons.Rounded.Description,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                        )
+                      },
+                      text = {
+                        Text(
+                          text = stringResource(R.string.chat_attach_document),
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                      },
+                      onClick = {
+                        showAttachMenu = false
+                        documentPickerLauncher?.launch(arrayOf("*/*"))
+                      },
+                      modifier = Modifier.testTag("attach_option_document"),
+                    )
+                  }
+                }
+              }
+
+              TextField(
+                value = draft,
+                onValueChange = {
+                  draft = it
+                  onDraftChanged(it)
+                },
+                placeholder = {
+                  Text(
+                    text = stringResource(R.string.chat_input_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                },
+                textStyle = MaterialTheme.typography.bodyLarge,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                maxLines = 4,
+                shape = RoundedCornerShape(24.dp),
+                colors =
+                  TextFieldDefaults.colors(
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent,
+                  ),
+                modifier =
+                  Modifier.weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("message_input_field"),
+              )
+              FilledIconButton(
+                enabled = (draft.isNotBlank() || pendingAttachment != null) && !isBusy,
+                onClick = {
+                  val payload = draft.trim()
+                  if (payload.isNotEmpty() || pendingAttachment != null) {
+                    draft = ""
+                    onSendMessage(payload)
+                  }
+                },
+                shape = CircleShape,
+                colors =
+                  IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                  ),
+                modifier = Modifier.size(48.dp).testTag("send_message_button"),
               ) {
                 Icon(
-                  imageVector = Icons.Rounded.AttachFile,
-                  contentDescription = stringResource(R.string.chat_attach),
-                  tint = MaterialTheme.colorScheme.primary,
+                  imageVector = Icons.AutoMirrored.Rounded.Send,
+                  contentDescription = stringResource(R.string.chat_send),
                 )
               }
-              DropdownMenu(
-                expanded = showAttachMenu,
-                onDismissRequest = { showAttachMenu = false },
-                modifier = Modifier.testTag("attachment_picker_menu"),
-              ) {
-                ProvideAmKaWindowScope(windowScope) {
-                  DropdownMenuItem(
-                    leadingIcon = {
-                      Icon(
-                        imageVector = Icons.Rounded.Image,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                      )
-                    },
-                    text = {
-                      Text(
-                        text = stringResource(R.string.chat_attach_image),
-                        style = MaterialTheme.typography.bodyMedium,
-                      )
-                    },
-                    onClick = {
-                      showAttachMenu = false
-                      photoPickerLauncher?.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                      )
-                    },
-                    modifier = Modifier.testTag("attach_option_image"),
-                  )
-                  DropdownMenuItem(
-                    leadingIcon = {
-                      Icon(
-                        imageVector = Icons.Rounded.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                      )
-                    },
-                    text = {
-                      Text(
-                        text = stringResource(R.string.chat_attach_document),
-                        style = MaterialTheme.typography.bodyMedium,
-                      )
-                    },
-                    onClick = {
-                      showAttachMenu = false
-                      documentPickerLauncher?.launch(arrayOf("*/*"))
-                    },
-                    modifier = Modifier.testTag("attach_option_document"),
-                  )
-                }
-              }
-            }
-
-            TextField(
-              value = draft,
-              onValueChange = {
-                draft = it
-                onDraftChanged(it)
-              },
-              placeholder = {
-                Text(
-                  text = stringResource(R.string.chat_input_hint),
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              },
-              textStyle = MaterialTheme.typography.bodyLarge,
-              keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-              maxLines = 4,
-              shape = RoundedCornerShape(24.dp),
-              colors =
-                TextFieldDefaults.colors(
-                  focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                  unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                  focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                  unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                  disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                  focusedIndicatorColor = Color.Transparent,
-                  unfocusedIndicatorColor = Color.Transparent,
-                  disabledIndicatorColor = Color.Transparent,
-                ),
-              modifier =
-                Modifier.weight(1f)
-                  .heightIn(min = 48.dp)
-                  .testTag("message_input_field"),
-            )
-            FilledIconButton(
-              enabled = (draft.isNotBlank() || pendingAttachment != null) && !isBusy,
-              onClick = {
-                val payload = draft.trim()
-                if (payload.isNotEmpty() || pendingAttachment != null) {
-                  draft = ""
-                  onSendMessage(payload)
-                }
-              },
-              shape = CircleShape,
-              colors =
-                IconButtonDefaults.filledIconButtonColors(
-                  containerColor = MaterialTheme.colorScheme.primary,
-                  contentColor = MaterialTheme.colorScheme.onPrimary,
-                  disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                  disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                ),
-              modifier = Modifier.size(48.dp).testTag("send_message_button"),
-            ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = stringResource(R.string.chat_send),
-              )
             }
           }
           Spacer(
@@ -764,6 +890,45 @@ fun ConversationScreen(
         }
       }
     }
+  }
+
+  if (showBlockConfirmDialog) {
+    AmKaAlertDialog(
+      onDismissRequest = { showBlockConfirmDialog = false },
+      title = {
+        Text(stringResource(R.string.chat_request_block_confirm_title, peerName))
+      },
+      text = {
+        Text(
+          text = stringResource(R.string.chat_request_block_confirm_body, peerName),
+          modifier = Modifier.testTag("request_block_confirm_dialog"),
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            showBlockConfirmDialog = false
+            onBlockRequest()
+          },
+          colors =
+            ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.error,
+              contentColor = MaterialTheme.colorScheme.onError,
+            ),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("request_block_confirm_button"),
+        ) {
+          Text(stringResource(R.string.chat_request_block_confirm_action))
+        }
+      },
+      dismissButton = {
+        TextButton(
+          onClick = { showBlockConfirmDialog = false },
+          modifier = Modifier.heightIn(min = 48.dp).testTag("request_block_cancel_button"),
+        ) {
+          Text(stringResource(R.string.common_cancel))
+        }
+      },
+    )
   }
 
   if (showExpiryDialog) {

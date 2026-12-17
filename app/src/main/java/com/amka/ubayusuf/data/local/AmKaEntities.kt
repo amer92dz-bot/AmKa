@@ -29,11 +29,16 @@ data class ConversationEntity(
   val unreadCount: Int = 0,
   val peerIdentityChanged: Boolean = false,
   val defaultExpiryMs: Long = DEFAULT_EPHEMERAL_MS,
+  val requestStatus: String = REQUEST_NONE,
 ) {
   companion object {
     const val DEFAULT_EPHEMERAL_MS = 7L * 24L * 60L * 60L * 1000L
     const val MAX_SPARK_RELAY_MS = 29L * 24L * 60L * 60L * 1000L
     const val MIN_SPARK_RELAY_MS = 120_000L
+    const val REQUEST_NONE = "none"
+    const val REQUEST_INCOMING_PENDING = "incoming_pending"
+    const val REQUEST_OUTGOING_PENDING = "outgoing_pending"
+    const val REQUEST_DECLINED = "declined"
 
     fun canonicalConversationId(uidA: String, uidB: String): String {
       val sorted = listOf(uidA.trim(), uidB.trim()).sorted()

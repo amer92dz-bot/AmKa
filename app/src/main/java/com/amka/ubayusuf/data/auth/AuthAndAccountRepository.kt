@@ -407,6 +407,47 @@ class AuthAndAccountRepository(
       query = rawQuery,
     )
 
+  suspend fun fetchUserProfile(uid: String): UserProfileDoc? {
+    val db = sparkProvider.firestore ?: return null
+    val cleanUid = uid.trim()
+    if (cleanUid.isEmpty()) return null
+    return runCatching {
+      db.collection("users").document(cleanUid).get().await().toObject(UserProfileDoc::class.java)
+    }.getOrNull()
+  }
+
+  suspend fun blockUser(selfUid: String, targetUid: String): AmKaResult<Unit> {
+    val db =
+      sparkProvider.firestore
+        ?: return AmKaResult.Error("Firestore backend is not configured.", java.io.IOException("Offline"))
+    val cleanSelf = selfUid.trim()
+    val cleanTarget = targetUid.trim()
+    if (cleanSelf.isEmpty() || cleanTarget.isEmpty() || cleanSelf == cleanTarget) {
+      return AmKaResult.Error("Invalid user to block.")
+    }
+    return try {
+      val blockRef =
+        db.collection("users").document(cleanSelf).collection("blocked").document(cleanTarget)
+      val existing = blockRef.get().await()
+      if (!existing.exists()) {
+        blockRef
+          .set(
+            mapOf(
+              "targetUid" to cleanTarget,
+              "createdAt" to FieldValue.serverTimestamp(),
+            )
+          )
+          .await()
+      }
+      AmKaResult.Success(Unit)
+    } catch (e: Exception) {
+      AmKaResult.Error(
+        handleFirestoreError(e, OperationType.WRITE, "users/$cleanSelf/blocked/$cleanTarget", cleanSelf),
+        e,
+      )
+    }
+  }
+
   suspend fun sendPasswordReset(email: String): AmKaResult<Unit> {
     val auth = sparkProvider.auth ?: return AmKaResult.Error("Firebase is not configured yet.")
     return try {
