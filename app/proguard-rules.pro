@@ -36,8 +36,15 @@
 -keep interface com.amka.ubayusuf.data.local.*Dao { *; }
 -keep class com.amka.ubayusuf.data.local.*Dao_Impl* { *; }
 
-# LibSignal Java/JNI SignalProtocolStore implementation & callbacks
--keep class com.amka.ubayusuf.core.crypto.SqlCipherSignalProtocolStore { *; }
--keep interface org.signal.libsignal.protocol.state.** { *; }
--keep class * implements org.signal.libsignal.protocol.state.SignalProtocolStore { *; }
-
+# LibSignal Java/JNI SignalProtocolStore implementation, interfaces & protocol types
+-keep,includedescriptorclasses class com.amka.ubayusuf.core.crypto.SqlCipherSignalProtocolStore { *; }
+-keepclassmembers,includedescriptorclasses class com.amka.ubayusuf.core.crypto.SqlCipherSignalProtocolStore { *; }
+-keep,includedescriptorclasses interface org.signal.libsignal.protocol.state.SignalProtocolStore { *; }
+-keep,includedescriptorclasses class * implements org.signal.libsignal.protocol.state.SignalProtocolStore { *; }
+-keep,includedescriptorclasses class org.signal.libsignal.protocol.** { *; }
+-keep,includedescriptorclasses interface org.signal.libsignal.protocol.** { *; }
+-keep,includedescriptorclasses enum org.signal.libsignal.protocol.** { *; }
+-keepclassmembers,includedescriptorclasses class org.signal.libsignal.protocol.** { *; }
+-keep,includedescriptorclasses class org.signal.libsignal.protocol.state.** { *; }
+-keep,includedescriptorclasses interface org.signal.libsignal.protocol.state.** { *; }
+-keep,includedescriptorclasses class org.signal.libsignal.protocol.IdentityKeyPair { *; }
