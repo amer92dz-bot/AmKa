@@ -1,5 +1,6 @@
 package com.amka.ubayusuf.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -29,7 +30,7 @@ data class ConversationEntity(
   val unreadCount: Int = 0,
   val peerIdentityChanged: Boolean = false,
   val defaultExpiryMs: Long = DEFAULT_EPHEMERAL_MS,
-  val requestStatus: String = REQUEST_NONE,
+  @ColumnInfo(defaultValue = REQUEST_NONE) val requestStatus: String = REQUEST_NONE,
 ) {
   companion object {
     const val DEFAULT_EPHEMERAL_MS = 7L * 24L * 60L * 60L * 1000L

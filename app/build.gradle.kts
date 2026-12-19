@@ -127,6 +127,9 @@ android {
   sourceSets {
     getByName("debug").assets.directories.add("$projectDir/schemas")
   }
+  tasks.matching { it.name == "mergeDebugAssets" }.configureEach {
+    dependsOn(tasks.matching { it.name == "kspDebugKotlin" })
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
