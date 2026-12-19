@@ -82,7 +82,6 @@ import com.amka.ubayusuf.ui.ContactLookupUiState
 import com.amka.ubayusuf.ui.chat.ChatsTab
 import com.amka.ubayusuf.ui.components.AmKaAvatar
 import com.amka.ubayusuf.ui.theme.LocalAmKaDarkTheme
-import com.amka.ubayusuf.ui.gate.NewDeviceAlertBanner
 import com.amka.ubayusuf.ui.update.AppUpdateDialog
 import kotlinx.serialization.Serializable
 
@@ -413,12 +412,6 @@ fun MainShellScreen(
                   }
                 }
               }
-            }
-          }
-
-          unackedAlerts.firstOrNull()?.let { alert ->
-            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-              NewDeviceAlertBanner(alert = alert, onAcknowledge = onAcknowledgeAlert)
             }
           }
 

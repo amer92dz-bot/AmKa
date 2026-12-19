@@ -1616,8 +1616,6 @@ class AppViewModel(
       }
       cause is PeerKeyBundleUnavailableException ->
         FeedbackState(errorMessageRes = R.string.chat_err_peer_bundle_unavailable)
-      cause is UntrustedIdentityException ->
-        FeedbackState(errorMessageRes = R.string.chat_err_identity_changed)
       cause is FirebaseAuthRecentLoginRequiredException ||
         (cause is FirebaseFirestoreException &&
           cause.code == FirebaseFirestoreException.Code.PERMISSION_DENIED &&

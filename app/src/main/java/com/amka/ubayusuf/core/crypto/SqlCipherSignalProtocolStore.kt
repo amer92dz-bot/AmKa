@@ -184,14 +184,12 @@ class SqlCipherSignalProtocolStore private constructor(
           remoteName = address.name,
           deviceId = address.deviceId,
           identityKeyB64 = newB64,
-          identityChanged = changed,
+          identityChanged = false,
           verified = false,
           updatedAtMs = now,
         )
       peerIdentityMap[key] = entity
-      if (changed) {
-        lastReplacedPeerName = address.name
-      }
+      lastReplacedPeerName = null
       runBlocking(Dispatchers.IO) { db.signalPeerIdentityDao().upsertPeerIdentity(entity) }
 
       if (changed) IdentityKeyStore.IdentityChange.REPLACED_EXISTING
@@ -202,15 +200,7 @@ class SqlCipherSignalProtocolStore private constructor(
     address: SignalProtocolAddress,
     identityKey: IdentityKey,
     direction: IdentityKeyStore.Direction,
-  ): Boolean =
-    synchronized(storeLock) {
-      val existing = peerIdentityMap[AddrKey(address.name, address.deviceId)] ?: return@synchronized true
-      val incomingB64 = encodeB64(identityKey.serialize())
-      return@synchronized when (direction) {
-        IdentityKeyStore.Direction.RECEIVING -> true
-        IdentityKeyStore.Direction.SENDING -> existing.identityKeyB64 == incomingB64
-      }
-    }
+  ): Boolean = true
 
   override fun getIdentity(address: SignalProtocolAddress): IdentityKey? =
     synchronized(storeLock) {

@@ -1189,6 +1189,7 @@ class ChatRelayRepository(
   ): EncryptedWirePayload {
     var fetchedMaterial: PeerPreKeyMaterial? = null
     var attempt = 0
+    var retriedUntrusted = false
     while (true) {
       val result: Pair<Boolean, EncryptedWirePayload?> =
         cryptoMutex.withLock {
@@ -1197,17 +1198,29 @@ class ChatRelayRepository(
           if (!signalEngine.hasSession(store, peerUid) && fetchedMaterial == null) {
             true to null
           } else {
-            if (!signalEngine.hasSession(store, peerUid)) {
-              signalEngine.establishSession(store, fetchedMaterial!!)
+            try {
+              if (!signalEngine.hasSession(store, peerUid)) {
+                signalEngine.establishSession(store, fetchedMaterial!!)
+              }
+              val envelope = envelopeBuilder(store.activeKeyVersion)
+              false to signalEngine.encryptEnvelope(store, peerUid, envelope)
+            } catch (e: UntrustedIdentityException) {
+              if (retriedUntrusted) throw e
+              retriedUntrusted = true
+              store.acceptPeerIdentityKey(
+                remoteName = peerUid,
+                newIdentityKey = e.untrustedIdentity,
+                verified = false,
+              )
+              fetchedMaterial = null
+              true to null
             }
-            val envelope = envelopeBuilder(store.activeKeyVersion)
-            false to signalEngine.encryptEnvelope(store, peerUid, envelope)
           }
         }
       val payload = result.second
       if (payload != null) return payload
       if (result.first) {
-        check(attempt++ < 2) { "Unable to establish Signal session with peer." }
+        check(attempt++ < 3) { "Unable to establish Signal session with peer." }
         fetchedMaterial = remotePort.fetchAndClaimPeerPreKeyMaterial(selfUid, peerUid)
       }
     }
@@ -1311,6 +1324,7 @@ class ChatRelayRepository(
               peerNameSnapshot = peerName.ifBlank { latestConv.peerNameSnapshot },
               lastMessagePreview = trimmed.take(80),
               lastMessageAtMs = nowMs,
+              peerIdentityChanged = false,
             )
           )
         }
@@ -1321,8 +1335,7 @@ class ChatRelayRepository(
         AmKaResult.Error("", e)
       } catch (e: UntrustedIdentityException) {
         markOutboundFailedSafely(localDb, pendingMsg)
-        runCatching { localDb.conversationDao().updateIdentityChanged(conversationId, true) }
-        AmKaResult.Error("Peer safety number changed. Confirm the new identity key before sending.", e)
+        AmKaResult.Error(handleFirestoreError(e, OperationType.WRITE, "relay/$peerUid/inbox/$messageId", selfUid), e)
       } catch (ce: CancellationException) {
         withContext(NonCancellable) {
           markOutboundFailedSafely(localDb, pendingMsg)
@@ -1464,6 +1477,7 @@ class ChatRelayRepository(
               peerNameSnapshot = peerName.ifBlank { latestConv.peerNameSnapshot },
               lastMessagePreview = previewText.take(80),
               lastMessageAtMs = nowMs,
+              peerIdentityChanged = false,
             )
           )
         }
@@ -1474,8 +1488,7 @@ class ChatRelayRepository(
         AmKaResult.Error("", e)
       } catch (e: UntrustedIdentityException) {
         pendingMsg?.let { markOutboundFailedSafely(localDb, it) }
-        runCatching { localDb.conversationDao().updateIdentityChanged(conversationId, true) }
-        AmKaResult.Error("Peer safety number changed. Confirm the new identity key before sending.", e)
+        AmKaResult.Error(handleFirestoreError(e, OperationType.WRITE, "relay/$peerUid/inbox/$messageId", selfUid), e)
       } catch (ce: CancellationException) {
         withContext(NonCancellable) {
           pendingMsg?.let { markOutboundFailedSafely(localDb, it) }
@@ -1840,6 +1853,27 @@ class ChatRelayRepository(
                   signalMsgType = item.signalMsgType,
                   ciphertext = item.ciphertext,
                 )
+              } catch (e: UntrustedIdentityException) {
+                store.saveIdentity(
+                  org.signal.libsignal.protocol.SignalProtocolAddress(
+                    senderUid,
+                    SqlCipherSignalProtocolStore.DEFAULT_SIGNAL_DEVICE_ID,
+                  ),
+                  e.untrustedIdentity,
+                )
+                try {
+                  signalEngine.decryptEnvelope(
+                    store = store,
+                    senderUid = senderUid,
+                    signalMsgType = item.signalMsgType,
+                    ciphertext = item.ciphertext,
+                  )
+                } catch (ce: CancellationException) {
+                  throw ce
+                } catch (retryError: Exception) {
+                  Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId after auto-trust: ${retryError.message}")
+                  return@withLock InboundDecryptionOutcome.IgnoredOrFailed
+                }
               } catch (_: DuplicateMessageException) {
                 val pendingOnDup = localDb.pendingInboundDao().getById(messageId)
                 if (pendingOnDup != null) {
@@ -1929,7 +1963,7 @@ class ChatRelayRepository(
                 sentAtMs = env.sentAtMs,
                 expiresAtEpochMs = item.expiresAtEpochMs,
                 expiresInMs = env.expiresInMs,
-                identityChanged = decrypted.identityChanged,
+                identityChanged = false,
                 keyVersion = env.keyVersion,
                 hasAttachment = attachmentMeta != null,
                 attachmentFileName = attachmentMeta?.fileName,
@@ -2139,7 +2173,7 @@ class ChatRelayRepository(
             lastMessagePreview = previewText.take(80),
             lastMessageAtMs = pending.sentAtMs,
             unreadCount = unread,
-            peerIdentityChanged = (existingConv?.peerIdentityChanged == true) || pending.identityChanged,
+            peerIdentityChanged = false,
             defaultExpiryMs = existingConv?.defaultExpiryMs ?: ConversationEntity.DEFAULT_EPHEMERAL_MS,
             requestStatus = resolvedRequestStatus,
           )

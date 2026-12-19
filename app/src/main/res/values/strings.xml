@@ -56,11 +56,6 @@
     <string name="gate_refresh_status">Check Status</string>
     <string name="gate_sign_out">Sign Out</string>
 
-    <!-- Security Alert -->
-    <string name="alert_new_device_title">New Device Sign-In Detected</string>
-    <string name="alert_new_device_body">Device \"%1$s\" became active (binding #%2$d). Verify this was you; your Signal identity key was rotated.</string>
-    <string name="alert_acknowledge">Acknowledge</string>
-
     <!-- Chats / E2EE Messaging -->
     <string name="chats_empty_title">No conversations yet</string>
     <string name="chats_empty_body">Your messages are end-to-end encrypted and stored privately on your device.</string>
@@ -100,9 +95,6 @@
     <string name="chat_safety_number_pending">Exchange a message first to compute your shared safety number.</string>
     <string name="chat_verify_identity">Mark as Verified</string>
     <string name="chat_verified_badge">Verified</string>
-    <string name="chat_identity_changed_title">Security Key Changed</string>
-    <string name="chat_identity_changed_body">%1$s registered a new device or updated their security key. Verify their safety number before sending sensitive messages.</string>
-    <string name="chat_accept_new_key">Trust New Key</string>
     <string name="chat_expiry_label">Disappearing Messages</string>
     <string name="chat_expiry_5m">5 minutes</string>
     <string name="chat_expiry_24h">24 hours</string>
@@ -116,7 +108,6 @@
     <string name="chat_err_send_timeout">Message timed out. Check your connection and try again.</string>
     <string name="chat_err_peer_bundle_unavailable">Could not establish encryption with this contact. Ask them to open AmKa and try again.</string>
     <string name="chat_err_network_unavailable">Network unavailable. Check your internet connection and retry.</string>
-    <string name="chat_err_identity_changed">Peer safety number changed. Confirm the new identity key before sending.</string>
     <string name="chat_err_permission_denied">Permission denied. Please sign in again and retry.</string>
     <string name="chat_err_send_generic">Could not send message. Please try again.</string>
     <string name="chat_sync_retrying">Connection interrupted — retrying message sync…</string>

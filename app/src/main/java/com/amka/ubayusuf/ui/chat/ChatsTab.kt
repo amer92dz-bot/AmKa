@@ -946,14 +946,6 @@ private fun ConversationRow(
                 )
               }
             }
-            if (conversation.peerIdentityChanged) {
-              Icon(
-                imageVector = Icons.Rounded.WarningAmber,
-                contentDescription = stringResource(R.string.chat_identity_changed_title),
-                tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(18.dp),
-              )
-            }
             if (conversation.unreadCount > 0) {
               Badge { Text(conversation.unreadCount.toString()) }
             }

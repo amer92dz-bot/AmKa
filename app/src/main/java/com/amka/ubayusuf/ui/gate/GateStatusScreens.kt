@@ -44,57 +44,6 @@ import com.amka.ubayusuf.data.remote.SecurityAlertDoc
 import com.amka.ubayusuf.ui.components.AmKaAvatar
 
 @Composable
-fun NewDeviceAlertBanner(
-  alert: SecurityAlertDoc,
-  onAcknowledge: (String) -> Unit,
-  modifier: Modifier = Modifier,
-) {
-  Surface(
-    color = MaterialTheme.colorScheme.errorContainer,
-    shape = MaterialTheme.shapes.medium,
-    modifier = modifier.fillMaxWidth().testTag("new_device_alert_banner"),
-  ) {
-    Row(
-      modifier = Modifier.padding(14.dp),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(
-        imageVector = Icons.Rounded.Security,
-        contentDescription = stringResource(R.string.alert_new_device_title),
-        tint = MaterialTheme.colorScheme.onErrorContainer,
-      )
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = stringResource(R.string.alert_new_device_title),
-          style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-        Text(
-          text =
-            stringResource(
-              R.string.alert_new_device_body,
-              alert.newDeviceLabel,
-              alert.bindingSeq.toInt(),
-            ),
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-      }
-      TextButton(
-        onClick = { onAcknowledge(alert.id) },
-        modifier = Modifier.heightIn(min = 48.dp).testTag("ack_alert_button"),
-      ) {
-        Text(
-          text = stringResource(R.string.alert_acknowledge),
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-      }
-    }
-  }
-}
-
-@Composable
 fun GateStatusScreen(
   kind: GateScreenKind,
   memberName: String?,
@@ -165,10 +114,6 @@ fun GateStatusScreen(
       verticalArrangement = Arrangement.spacedBy(16.dp),
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-      unackedAlerts.firstOrNull()?.let { alert ->
-        NewDeviceAlertBanner(alert = alert, onAcknowledge = onAcknowledgeAlert)
-      }
-
       Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = MaterialTheme.shapes.large,

@@ -56,11 +56,6 @@
     <string name="gate_refresh_status">تحديث الحالة</string>
     <string name="gate_sign_out">تسجيل الخروج</string>
 
-    <!-- Security Alert -->
-    <string name="alert_new_device_title">تم رصد تسجيل دخول من جهاز جديد</string>
-    <string name="alert_new_device_body">أصبح الجهاز \"%1$s\" نشطاً (التسلسل #%2$d). تأكد أنك صاحب الدخول؛ تم تدوير مفتاح الهوية.</string>
-    <string name="alert_acknowledge">تأكيد</string>
-
     <!-- Chats / E2EE Messaging -->
     <string name="chats_empty_title">لا توجد محادثات بعد</string>
     <string name="chats_empty_body">رسائلك مشفّرة بالكامل بين الطرفين ومحفوظة بخصوصية على جهازك.</string>
@@ -100,9 +95,6 @@
     <string name="chat_safety_number_pending">تبادل رسالة أولاً لحساب رقم الأمان المشترك.</string>
     <string name="chat_verify_identity">تأكيد التحقق</string>
     <string name="chat_verified_badge">موثّق</string>
-    <string name="chat_identity_changed_title">تغيّر مفتاح الأمان</string>
-    <string name="chat_identity_changed_body">قام %1$s بتسجيل جهاز جديد أو تحديث مفتاح الأمان الخاص به. تحقّق من رقم الأمان قبل إرسال رسائل حساسة.</string>
-    <string name="chat_accept_new_key">الوثوق بالمفتاح الجديد</string>
     <string name="chat_expiry_label">الرسائل المؤقتة</string>
     <string name="chat_expiry_5m">5 دقائق</string>
     <string name="chat_expiry_24h">24 ساعة</string>
@@ -116,7 +108,6 @@
     <string name="chat_err_send_timeout">انتهت مهلة إرسال الرسالة. تحقّق من الاتصال بالإنترنت وحاول مرة أخرى.</string>
     <string name="chat_err_peer_bundle_unavailable">تعذّر بدء التشفير مع جهة الاتصال هذه. اطلب منها فتح تطبيق AmKa ثم أعد المحاولة.</string>
     <string name="chat_err_network_unavailable">لا يتوفر اتصال بالشبكة. تحقّق من الإنترنت وأعد المحاولة.</string>
-    <string name="chat_err_identity_changed">تغيّر رقم الأمان لجهة الاتصال. يرجى اعتماد مفتاح الأمان الجديد قبل الإرسال.</string>
     <string name="chat_err_permission_denied">تم رفض الصلاحية. يرجى إعادة تسجيل الدخول والمحاولة مجدداً.</string>
     <string name="chat_err_send_generic">تعذّر إرسال الرسالة. يرجى المحاولة مرة أخرى.</string>
     <string name="chat_sync_retrying">انقطع الاتصال — جارٍ إعادة محاولة مزامنة الرسائل…</string>

@@ -271,9 +271,12 @@ class AmKaChatUiRobolectricTest {
     composeRule.onNodeWithTag("conversation_header_timer_icon").assertIsDisplayed()
     composeRule.onNodeWithText("مشفّرة بين الطرفين").assertIsDisplayed()
     composeRule.onNodeWithText("مرحباً يا عائلة").assertIsDisplayed()
-    composeRule.onNodeWithTag("conversation_identity_changed_banner").assertIsDisplayed()
-    composeRule.onNodeWithTag("accept_new_key_button").performClick()
-    assertTrue(acceptedKey)
+    composeRule.onNodeWithTag("conversation_identity_changed_banner").assertDoesNotExist()
+    composeRule.onNodeWithTag("accept_new_key_button").assertDoesNotExist()
+    assertTrue(composeRule.onAllNodesWithText("Security Key Changed", substring = true).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithText("Trust New Key", substring = true).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithText("تغيّر مفتاح الأمان", substring = true).fetchSemanticsNodes().isEmpty())
+    assertTrue(composeRule.onAllNodesWithText("الوثوق بالمفتاح الجديد", substring = true).fetchSemanticsNodes().isEmpty())
 
     // Safety number moved into 3-dot overflow menu
     composeRule.onNodeWithTag("conversation_more_button").assertIsDisplayed().performClick()
@@ -283,6 +286,7 @@ class AmKaChatUiRobolectricTest {
     composeRule.onNodeWithTag("safety_number_dialog").assertIsDisplayed()
     composeRule.onNodeWithTag("verify_safety_number_button").performClick()
     composeRule.waitForIdle()
+    assertTrue(acceptedKey)
 
     composeRule.onNodeWithTag("message_input_field").performTextInput("رسالة مشفرة")
     composeRule.onNodeWithTag("send_message_button").performClick()

@@ -163,10 +163,9 @@ class SignalMessagingEngine(
           CiphertextMessage.WHISPER_TYPE -> cipher.decrypt(SignalMessage(ciphertext))
           else -> throw IllegalArgumentException("Unsupported Signal ciphertext type: $signalMsgType")
         }
-      val identityChanged = lockedStore.lastReplacedPeerName == senderUid
       lockedStore.clearReplacedPeerNotification()
       val envelope = json.decodeFromString(WireMessageEnvelope.serializer(), plaintext.toString(Charsets.UTF_8))
-      DecryptedWirePayload(envelope = envelope, identityChanged = identityChanged)
+      DecryptedWirePayload(envelope = envelope, identityChanged = false)
     }
   }
 

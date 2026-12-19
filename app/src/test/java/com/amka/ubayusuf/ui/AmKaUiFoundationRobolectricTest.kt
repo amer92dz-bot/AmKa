@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.ThemeMode
+import com.amka.ubayusuf.data.remote.SecurityAlertDoc
 import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.ui.auth.AuthScreen
 import com.amka.ubayusuf.ui.gate.GateScreenKind
@@ -205,5 +206,95 @@ class AmKaUiFoundationRobolectricTest {
     composeRule.waitForIdle()
     assertTrue(reclaimClicked)
     assertTrue(signOutClicked)
+  }
+
+  @Test
+  fun `main shell never renders new device sign-in alert banner even when alerts exist`() {
+    val member =
+      UserProfileDoc(
+        uid = "member_alert_1",
+        firstName = "Omar",
+        lastName = "Family",
+        status = UserProfileDoc.STATUS_APPROVED,
+      )
+    val alert =
+      SecurityAlertDoc(
+        id = "alert_2",
+        type = "new_device_login",
+        bindingSeq = 2L,
+        newDeviceId = "dev_2",
+        newDeviceLabel = "Pixel 9",
+        acknowledged = false,
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) {
+        AmKaTheme(themeMode = ThemeMode.LIGHT, isArabic = false) {
+          MainShellScreen(
+            profile = member,
+            isAdmin = false,
+            activeDeviceId = "dev_2",
+            keyVersion = 2L,
+            unackedAlerts = listOf(alert),
+            isLocalVaultReady = true,
+            familyOverviews = emptyList(),
+            adminDirectory = emptyList(),
+            themeMode = ThemeMode.LIGHT,
+            language = AppLanguage.ENGLISH,
+            isBusy = false,
+            errorMessage = null,
+            statusMessage = null,
+            onAcknowledgeAlert = {},
+            onSelectTheme = {},
+            onSelectLanguage = {},
+            onUpdatePrivacy = { _, _ -> },
+            onAdminUpdateStatus = { _, _ -> },
+            onSignOut = {},
+            onDeleteAccount = {},
+            onClearFeedback = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("new_device_alert_banner").assertDoesNotExist()
+    composeRule.onNodeWithTag("ack_alert_button").assertDoesNotExist()
+    composeRule.onNodeWithText("New Device Sign-In Detected", substring = true).assertDoesNotExist()
+    composeRule.onNodeWithText("Acknowledge").assertDoesNotExist()
+    composeRule.onNodeWithTag("nav_chats").assertIsDisplayed()
+  }
+
+  @Test
+  fun `gate status screen never renders new device sign-in alert banner even when alerts exist`() {
+    val alert =
+      SecurityAlertDoc(
+        id = "alert_3",
+        type = "new_device_login",
+        bindingSeq = 3L,
+        newDeviceId = "dev_3",
+        newDeviceLabel = "Pixel 9",
+        acknowledged = false,
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) {
+        AmKaTheme(themeMode = ThemeMode.LIGHT, isArabic = false) {
+          GateStatusScreen(
+            kind = GateScreenKind.PENDING,
+            memberName = "Omar Family",
+            unackedAlerts = listOf(alert),
+            onSignOut = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("new_device_alert_banner").assertDoesNotExist()
+    composeRule.onNodeWithTag("ack_alert_button").assertDoesNotExist()
+    composeRule.onNodeWithText("New Device Sign-In Detected", substring = true).assertDoesNotExist()
+    composeRule.onNodeWithText("Acknowledge").assertDoesNotExist()
+    composeRule.onNodeWithTag("gate_status_card").assertIsDisplayed()
   }
 }

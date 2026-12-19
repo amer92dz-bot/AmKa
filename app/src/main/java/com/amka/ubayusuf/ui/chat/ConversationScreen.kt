@@ -346,7 +346,6 @@ fun ConversationScreen(
                   }
                 val subtitleColor =
                   when {
-                    conversation?.peerIdentityChanged == true -> MaterialTheme.colorScheme.error
                     effectiveIsPeerTyping -> MaterialTheme.colorScheme.primary
                     effectivePeerIsOnline -> onlineDotColor
                     effectivePeerLastSeenAtMs != null -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -361,9 +360,7 @@ fun ConversationScreen(
                       if (safetyNumberInfo?.verified == true) Icons.Rounded.VerifiedUser
                       else Icons.Rounded.Lock,
                     contentDescription = null,
-                    tint =
-                      if (conversation?.peerIdentityChanged == true) MaterialTheme.colorScheme.error
-                      else MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(12.dp),
                   )
                   Text(
@@ -402,9 +399,7 @@ fun ConversationScreen(
                           if (safetyNumberInfo?.verified == true) Icons.Rounded.VerifiedUser
                           else Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint =
-                          if (conversation?.peerIdentityChanged == true) MaterialTheme.colorScheme.error
-                          else MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.primary,
                       )
                     },
                     text = {
@@ -537,54 +532,6 @@ fun ConversationScreen(
             color = MaterialTheme.colorScheme.onSecondaryContainer,
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
           )
-        }
-      }
-
-      if (conversation?.peerIdentityChanged == true) {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
-          shape = MaterialTheme.shapes.medium,
-          modifier =
-            Modifier.widthIn(max = 600.dp)
-              .fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp)
-              .testTag("conversation_identity_changed_banner"),
-        ) {
-          Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Row(
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.WarningAmber,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-              )
-              Text(
-                text = stringResource(R.string.chat_identity_changed_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-              )
-            }
-            val warningBody = stringResource(R.string.chat_identity_changed_body, peerName)
-            Text(
-              text = warningBody,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-            )
-            OutlinedButton(
-              onClick = onAcceptOrVerifyIdentity,
-              modifier = Modifier.heightIn(min = 48.dp).testTag("accept_new_key_button"),
-            ) {
-              Text(
-                text = stringResource(R.string.chat_accept_new_key),
-                style = MaterialTheme.typography.labelLarge,
-              )
-            }
-          }
         }
       }
 

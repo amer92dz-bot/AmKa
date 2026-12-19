@@ -233,7 +233,7 @@ class AuthAndAccountRepository(
           }
           when (user.status) {
             UserProfileDoc.STATUS_PENDING ->
-              AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
+              AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = emptyList())
             UserProfileDoc.STATUS_REJECTED -> AccountGateState.Rejected(profile = user)
             UserProfileDoc.STATUS_SUSPENDED -> AccountGateState.Suspended(profile = user)
             UserProfileDoc.STATUS_APPROVED -> {
@@ -243,7 +243,7 @@ class AuthAndAccountRepository(
                   profile = user,
                   isAdmin = isAdmin,
                   securityState = sec,
-                  unackedAlerts = alerts,
+                  unackedAlerts = emptyList(),
                   activeDeviceId = localDeviceId,
                   localVaultCorrupted = identityHealth == LocalIdentityHealth.VAULT_UNAVAILABLE,
                 )
@@ -252,12 +252,12 @@ class AuthAndAccountRepository(
                   profile = user,
                   isAdmin = isAdmin,
                   securityState = sec,
-                  unackedAlerts = alerts,
+                  unackedAlerts = emptyList(),
                   activeDeviceId = localDeviceId,
                 )
               }
             }
-            else -> AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = alerts)
+            else -> AccountGateState.PendingApproval(profile = user, isAdmin = isAdmin, unackedAlerts = emptyList())
           }
         }
       }
@@ -1199,7 +1199,6 @@ class AuthAndAccountRepository(
     val nextSeq = sec.bindingSeq + 1L
     val nextKeyVersion = (sec.keyVersion + 1L).toInt()
     val deviceLabel = buildDeviceLabel()
-    val alertId = "alert_$nextSeq"
     val bundle = signalIdentityManager.generateIdentityAndPreKeys(keyVersion = nextKeyVersion)
 
     // Commit Firestore rotation FIRST so a PERMISSION_DENIED (e.g., stale auth_time > 300s) never leaves
@@ -1225,17 +1224,6 @@ class AuthAndAccountRepository(
         "bindingSeq" to nextSeq,
         "previousDeviceId" to sec.activeDeviceId,
         "boundAt" to FieldValue.serverTimestamp(),
-      ),
-    )
-    batch1.set(
-      db.collection("users").document(uid).collection("securityAlerts").document(alertId),
-      mapOf(
-        "type" to "new_device_login",
-        "bindingSeq" to nextSeq,
-        "newDeviceId" to effectiveNewDeviceId,
-        "newDeviceLabel" to deviceLabel,
-        "acknowledged" to false,
-        "createdAt" to FieldValue.serverTimestamp(),
       ),
     )
     batch1.update(
@@ -1281,20 +1269,6 @@ class AuthAndAccountRepository(
     }
     batch2.commit().await()
 
-    val dbLocal = databaseProvider.getDatabaseForUser(uid)
-    dbLocal.securityEventDao().upsertAll(
-      listOf(
-        SecurityEventEntity(
-          alertId = alertId,
-          type = "new_device_login",
-          bindingSeq = nextSeq.toInt(),
-          newDeviceId = effectiveNewDeviceId,
-          newDeviceLabel = deviceLabel,
-          acknowledged = false,
-          createdAtMs = System.currentTimeMillis(),
-        )
-      )
-    )
     notifyLocalIdentityChanged()
   }
 
@@ -1379,21 +1353,7 @@ class AuthAndAccountRepository(
     }
 
   private fun observeUnackedAlerts(db: FirebaseFirestore, uid: String): Flow<List<SecurityAlertDoc>> =
-    callbackFlow {
-      val listener =
-        db.collection("users")
-          .document(uid)
-          .collection("securityAlerts")
-          .whereEqualTo("acknowledged", false)
-          .addSnapshotListener { snap, _ ->
-            val items =
-              snap?.documents?.mapNotNull { doc ->
-                doc.toObject(SecurityAlertDoc::class.java)?.copy(id = doc.id)
-              }.orEmpty()
-            trySend(items)
-          }
-      awaitClose { listener.remove() }
-    }
+    kotlinx.coroutines.flow.flowOf(emptyList())
 
   private fun splitDisplayName(displayName: String?): Pair<String, String> {
     val parts = displayName?.trim()?.split(Regex("\\s+"))?.filter { it.isNotBlank() }.orEmpty()
