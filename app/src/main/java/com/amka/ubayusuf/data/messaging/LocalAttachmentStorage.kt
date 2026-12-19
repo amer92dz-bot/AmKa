@@ -43,6 +43,12 @@ data class LoadedAttachmentFile(
   }
 }
 
+data class UserMediaFileEntry(
+  val relativePath: String,
+  val file: File,
+  val sizeBytes: Long,
+)
+
 sealed class AttachmentReadOutcome {
   data class Success(val file: LoadedAttachmentFile) : AttachmentReadOutcome()
   data object TooLarge : AttachmentReadOutcome()
@@ -401,6 +407,112 @@ class LocalAttachmentStorage(
       targetCanonical.startsWith("$rootCanonical${File.separator}")
     }.getOrDefault(false)
 
+  fun relativePathForUserMedia(
+    uid: String,
+    localMediaPath: String?,
+  ): String? {
+    if (uid.isBlank() || localMediaPath.isNullOrBlank()) return null
+    return runCatching {
+      val rootCanonical = userMediaRoot(uid).canonicalPath
+      val targetFile = File(localMediaPath)
+      val targetCanonical = targetFile.canonicalPath
+      val prefix = "$rootCanonical${File.separator}"
+      if (!targetCanonical.startsWith(prefix)) return@runCatching null
+      val relative = targetCanonical.removePrefix(prefix).replace(File.separatorChar, '/')
+      if (!isSafeRelativeMediaPath(relative)) null else relative
+    }.getOrNull()
+  }
+
+  fun resolveSafeUserMediaFile(
+    uid: String,
+    relativePath: String,
+  ): File? {
+    if (uid.isBlank() || !isSafeRelativeMediaPath(relativePath)) return null
+    return runCatching {
+      val root = userMediaRoot(uid)
+      val rootCanonical = root.canonicalPath
+      val candidate = File(root, relativePath.replace('/', File.separatorChar))
+      val candidateCanonical = candidate.canonicalPath
+      if (!candidateCanonical.startsWith("$rootCanonical${File.separator}")) {
+        null
+      } else {
+        candidate
+      }
+    }.getOrNull()
+  }
+
+  suspend fun listUserMediaFiles(uid: String): List<UserMediaFileEntry> =
+    withContext(Dispatchers.IO) {
+      if (uid.isBlank()) return@withContext emptyList()
+      val root = userMediaRoot(uid)
+      if (!root.exists() || !root.isDirectory) return@withContext emptyList()
+      val rootCanonical = runCatching { root.canonicalPath }.getOrNull() ?: return@withContext emptyList()
+      val prefix = "$rootCanonical${File.separator}"
+      val results = mutableListOf<UserMediaFileEntry>()
+      root.walkTopDown().forEach { file ->
+        if (!file.isFile) return@forEach
+        val canonical = runCatching { file.canonicalPath }.getOrNull() ?: return@forEach
+        if (!canonical.startsWith(prefix)) return@forEach
+        val relative = canonical.removePrefix(prefix).replace(File.separatorChar, '/')
+        if (!isSafeRelativeMediaPath(relative)) return@forEach
+        val size = file.length()
+        if (size >= 0L) {
+          results.add(
+            UserMediaFileEntry(
+              relativePath = relative,
+              file = file,
+              sizeBytes = size,
+            )
+          )
+        }
+      }
+      results.sortedBy { it.relativePath }
+    }
+
+  suspend fun replaceUserMediaFromStaging(
+    uid: String,
+    stagingRoot: File,
+    relativePaths: List<String>,
+  ) =
+    withContext(Dispatchers.IO) {
+      val userRoot = userMediaRoot(uid)
+      val stagingCanonical = stagingRoot.canonicalPath
+      val userRootCanonical = userRoot.canonicalPath
+      userRoot.mkdirs()
+
+      // First verify every staged source file resolves strictly inside stagingRoot.
+      val verifiedPairs =
+        relativePaths.map { rel ->
+          require(isSafeRelativeMediaPath(rel)) { "Unsafe media path in backup." }
+          val src = File(stagingRoot, rel.replace('/', File.separatorChar))
+          require(src.canonicalPath.startsWith("$stagingCanonical${File.separator}") && src.isFile) {
+            "Staged media file missing or escaped staging root."
+          }
+          val dst = File(userRoot, rel.replace('/', File.separatorChar))
+          require(dst.canonicalPath.startsWith("$userRootCanonical${File.separator}")) {
+            "Target media file escaped user media root."
+          }
+          src to dst
+        }
+
+      // Clear existing user media only after all staging checks passed.
+      if (userRoot.exists()) {
+        userRoot.listFiles()?.forEach { child ->
+          runCatching { child.deleteRecursively() }
+        }
+      }
+      userRoot.mkdirs()
+
+      for ((src, dst) in verifiedPairs) {
+        dst.parentFile?.mkdirs()
+        src.inputStream().use { input ->
+          dst.outputStream().use { output ->
+            input.copyTo(output, bufferSize = 32 * 1024)
+          }
+        }
+      }
+    }
+
   suspend fun wipeUserMedia(uid: String) =
     withContext(Dispatchers.IO) {
       runCatching { userMediaRoot(uid).deleteRecursively() }
@@ -448,6 +560,15 @@ class LocalAttachmentStorage(
 
     private fun sanitizePathSegment(raw: String): String =
       raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "msg" }.take(128)
+
+    fun isSafeRelativeMediaPath(relativePath: String): Boolean {
+      if (relativePath.isBlank()) return false
+      if (relativePath.startsWith("/") || relativePath.startsWith("\\")) return false
+      if (relativePath.contains('\\') || relativePath.contains('\u0000')) return false
+      val segments = relativePath.split('/')
+      if (segments.any { it.isBlank() || it == "." || it == ".." }) return false
+      return true
+    }
 
     fun inferMimeFromFileName(fileName: String?): String? {
       val ext = fileName?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.isNotBlank() } ?: return null

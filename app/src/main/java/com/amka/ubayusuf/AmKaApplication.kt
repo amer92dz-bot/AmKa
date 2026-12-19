@@ -68,6 +68,15 @@ class AppContainer(application: Application) {
       sparkProvider = firebaseSparkProvider,
       prefsRepo = preferencesRepository,
     )
+  val driveAuthorizationHelper =
+    com.amka.ubayusuf.data.backup.DriveAuthorizationHelper()
+  val backupRepository =
+    com.amka.ubayusuf.data.backup.BackupRepository(
+      appContext = application,
+      databaseProvider = databaseProvider,
+      prefsRepo = preferencesRepository,
+      attachmentStorage = localAttachmentStorage,
+    )
 }
 
 class AmKaApplication : Application() {

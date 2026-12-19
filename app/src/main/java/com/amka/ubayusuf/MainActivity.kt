@@ -34,6 +34,7 @@ import com.amka.ubayusuf.ui.auth.ProfileCompletionCard
 import com.amka.ubayusuf.ui.chat.ConversationScreen
 import com.amka.ubayusuf.ui.gate.GateScreenKind
 import com.amka.ubayusuf.ui.gate.GateStatusScreen
+import com.amka.ubayusuf.ui.shell.BackupOperationState
 import com.amka.ubayusuf.ui.shell.MainShellScreen
 import com.amka.ubayusuf.ui.theme.AmKaTheme
 
@@ -53,6 +54,7 @@ class MainActivity : ComponentActivity() {
               isAppForegroundFlow = container.isAppForeground,
               attachmentStorage = container.localAttachmentStorage,
               updateRepo = container.appUpdateRepository,
+              backupRepo = container.backupRepository,
               onScheduleBackgroundNotifications = { uid ->
                 InboundNotificationScheduler.scheduleForApprovedUser(applicationContext, uid)
               },
@@ -126,6 +128,20 @@ class MainActivity : ComponentActivity() {
               onAcceptMessageRequest = appViewModel::acceptMessageRequest,
               onDeclineMessageRequest = appViewModel::declineMessageRequest,
               onBlockMessageRequest = appViewModel::blockMessageRequest,
+              driveAuthorizationHelper = container.driveAuthorizationHelper,
+              onPrepareDriveBackup = appViewModel::prepareDriveBackup,
+              onPrepareDriveRestore = appViewModel::prepareDriveRestore,
+              onPrepareFileExport = appViewModel::prepareFileExport,
+              onPrepareFileImport = appViewModel::prepareFileImport,
+              onDriveAuthorized = appViewModel::onDriveAuthorized,
+              onDriveAuthDenied = appViewModel::onDriveAuthDenied,
+              onDriveAuthFailed = appViewModel::onDriveAuthFailed,
+              onExportBackupToUri = appViewModel::exportBackupToUri,
+              onInspectImportFromUri = appViewModel::inspectImportFromUri,
+              onCancelPendingFileAction = appViewModel::cancelPendingFileAction,
+              onConfirmRestore = appViewModel::confirmPendingRestore,
+              onCancelRestore = appViewModel::cancelPendingRestore,
+              onDismissBackupStatus = appViewModel::dismissBackupStatus,
             )
           }
         }
@@ -177,6 +193,20 @@ fun AmKaRootContent(
   onAcceptMessageRequest: (String) -> Unit = {},
   onDeclineMessageRequest: (String) -> Unit = {},
   onBlockMessageRequest: (String) -> Unit = {},
+  driveAuthorizationHelper: com.amka.ubayusuf.data.backup.DriveAuthorizationHelper? = null,
+  onPrepareDriveBackup: (CharArray, Boolean) -> Unit = { _, _ -> },
+  onPrepareDriveRestore: (CharArray) -> Unit = {},
+  onPrepareFileExport: (CharArray, Boolean) -> Unit = { _, _ -> },
+  onPrepareFileImport: (CharArray) -> Unit = {},
+  onDriveAuthorized: (String) -> Unit = {},
+  onDriveAuthDenied: () -> Unit = {},
+  onDriveAuthFailed: (String?) -> Unit = {},
+  onExportBackupToUri: (Uri) -> Unit = {},
+  onInspectImportFromUri: (Uri) -> Unit = {},
+  onCancelPendingFileAction: () -> Unit = {},
+  onConfirmRestore: () -> Unit = {},
+  onCancelRestore: () -> Unit = {},
+  onDismissBackupStatus: () -> Unit = {},
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -273,6 +303,21 @@ fun AmKaRootContent(
             shouldPromptNotificationPermission = !uiState.preferences.notificationPermissionPrompted,
             onNotificationPermissionPrompted = onMarkNotificationPermissionPrompted,
             messageRequests = uiState.messageRequests,
+            backupState = uiState.backupState,
+            driveAuthorizationHelper = driveAuthorizationHelper,
+            onPrepareDriveBackup = onPrepareDriveBackup,
+            onPrepareDriveRestore = onPrepareDriveRestore,
+            onPrepareFileExport = onPrepareFileExport,
+            onPrepareFileImport = onPrepareFileImport,
+            onDriveAuthorized = onDriveAuthorized,
+            onDriveAuthDenied = onDriveAuthDenied,
+            onDriveAuthFailed = onDriveAuthFailed,
+            onExportBackupToUri = onExportBackupToUri,
+            onInspectImportFromUri = onInspectImportFromUri,
+            onCancelPendingFileAction = onCancelPendingFileAction,
+            onConfirmRestore = onConfirmRestore,
+            onCancelRestore = onCancelRestore,
+            onDismissBackupStatus = onDismissBackupStatus,
           )
         }
       }

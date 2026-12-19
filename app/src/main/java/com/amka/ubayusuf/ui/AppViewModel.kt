@@ -33,12 +33,20 @@ import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.data.update.ApkPrepareAndInstallOutcome
 import com.amka.ubayusuf.data.update.AppUpdateCheckOutcome
 import com.amka.ubayusuf.data.update.AppUpdateInstallState
+import com.amka.ubayusuf.core.backup.BackupErrorKind
+import com.amka.ubayusuf.core.backup.BackupException
+import com.amka.ubayusuf.data.backup.BackupRepository
 import com.amka.ubayusuf.data.update.AppUpdateMetadata
 import com.amka.ubayusuf.data.update.AppUpdateRepository
 import com.amka.ubayusuf.ui.chat.PendingAttachmentPreview
+import com.amka.ubayusuf.ui.shell.BackupOperationKind
+import com.amka.ubayusuf.ui.shell.BackupOperationState
+import com.amka.ubayusuf.ui.shell.BackupSource
 import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.io.File
 import java.io.IOException
+import java.util.Arrays
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -117,6 +125,7 @@ data class AppUiState(
   val pendingAttachment: PendingAttachmentPreview? = null,
   val updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
   val showUpdateDialog: Boolean = false,
+  val backupState: BackupOperationState = BackupOperationState.Idle,
 )
 
 private data class FeedbackState(
@@ -138,6 +147,7 @@ class AppViewModel(
   private val isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
   private val attachmentStorage: LocalAttachmentStorage? = null,
   private val updateRepo: AppUpdateRepository? = null,
+  private val backupRepo: BackupRepository? = null,
   private val onScheduleBackgroundNotifications: (String) -> Unit = {},
   private val onCancelBackgroundNotifications: () -> Unit = {},
 ) : ViewModel() {
@@ -150,6 +160,7 @@ class AppViewModel(
   private val contactLookupStateFlow = MutableStateFlow<ContactLookupUiState>(ContactLookupUiState.Idle)
   private val updateInstallStateFlow = MutableStateFlow<AppUpdateInstallState>(AppUpdateInstallState.Idle)
   private val showUpdateDialogFlow = MutableStateFlow(false)
+  private val backupStateFlow = MutableStateFlow<BackupOperationState>(BackupOperationState.Idle)
 
   private var lastOnlineSessionProfile: UserProfileDoc? = null
   private var typingClearJob: Job? = null
@@ -158,6 +169,13 @@ class AppViewModel(
   private var updateDownloadJob: Job? = null
   private var autoUpdateCheckedUid: String? = null
   private var contactSearchJob: Job? = null
+  private var backupJob: Job? = null
+  private var pendingDriveAction: BackupOperationKind? = null
+  private var pendingBackupPassword: CharArray? = null
+  private var pendingBackupIncludeMedia: Boolean = true
+  private var pendingRestorePassword: CharArray? = null
+  private var pendingRestoreFile: File? = null
+  private var pendingRestoreSource: BackupSource? = null
 
   private val gateFlow: StateFlow<AccountGateState> =
     authRepo
@@ -386,17 +404,19 @@ class AppViewModel(
       feedbackAndBusyFlow,
       pendingAttachmentDraft,
       contactLookupStateFlow,
-      updateInstallStateFlow,
-      showUpdateDialogFlow,
-    ) { fbBusySync, draft, lookup, updateState, showUpdateDialog ->
+      combine(updateInstallStateFlow, showUpdateDialogFlow, backupStateFlow) { upd, show, bkp ->
+        Triple(upd, show, bkp)
+      },
+    ) { fbBusySync, draft, lookup, updAndBackup ->
       FeedbackAndAuxState(
         feedback = fbBusySync.first,
         isBusy = fbBusySync.second,
         isSyncDegraded = fbBusySync.third,
         pendingAttachment = draft?.preview,
         contactLookupState = lookup,
-        updateInstallState = updateState,
-        showUpdateDialog = showUpdateDialog,
+        updateInstallState = updAndBackup.first,
+        showUpdateDialog = updAndBackup.second,
+        backupState = updAndBackup.third,
       )
     }
 
@@ -435,6 +455,7 @@ class AppViewModel(
           pendingAttachment = aux.pendingAttachment,
           updateInstallState = aux.updateInstallState,
           showUpdateDialog = aux.showUpdateDialog,
+          backupState = aux.backupState,
         )
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
@@ -655,6 +676,8 @@ class AppViewModel(
         pendingAttachmentDraft.value = null
         contactSearchJob?.cancel()
         contactLookupStateFlow.value = ContactLookupUiState.Idle
+        clearBackupSecretsAndStaging()
+        backupStateFlow.value = BackupOperationState.Idle
         chatRepo.stopSync()
         activeTarget.value = null
         safetyNumberState.value = null
@@ -1158,6 +1181,405 @@ class AppViewModel(
       AppUpdateInstallState.UpToDate -> null
     }
 
+  fun prepareDriveBackup(password: CharArray, includeMedia: Boolean) {
+    wipeBackupPassword()
+    pendingBackupPassword = password
+    pendingBackupIncludeMedia = includeMedia
+    pendingDriveAction = BackupOperationKind.BACKUP_TO_DRIVE
+  }
+
+  fun prepareDriveRestore(password: CharArray) {
+    wipeRestoreState(clearFile = true)
+    pendingRestorePassword = password
+    pendingDriveAction = BackupOperationKind.RESTORE_FROM_DRIVE
+  }
+
+  fun prepareFileExport(password: CharArray, includeMedia: Boolean) {
+    wipeBackupPassword()
+    pendingBackupPassword = password
+    pendingBackupIncludeMedia = includeMedia
+  }
+
+  fun prepareFileImport(password: CharArray) {
+    wipeRestoreState(clearFile = true)
+    pendingRestorePassword = password
+  }
+
+  fun cancelPendingFileAction() {
+    wipeBackupPassword()
+    wipeRestoreState(clearFile = true)
+    if (backupStateFlow.value is BackupOperationState.Working) {
+      backupStateFlow.value = BackupOperationState.Idle
+    }
+  }
+
+  fun onDriveAuthDenied() {
+    pendingDriveAction = null
+    wipeBackupPassword()
+    wipeRestoreState(clearFile = true)
+    backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.DRIVE_AUTH_DENIED)
+  }
+
+  fun onDriveAuthFailed(message: String?) {
+    pendingDriveAction = null
+    wipeBackupPassword()
+    wipeRestoreState(clearFile = true)
+    backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.DRIVE_AUTH_FAILED, message)
+  }
+
+  fun onDriveAuthorized(accessToken: String) {
+    val action = pendingDriveAction ?: return
+    pendingDriveAction = null
+    val repo = backupRepo ?: run {
+      wipeBackupPassword()
+      wipeRestoreState(clearFile = true)
+      backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN)
+      return
+    }
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: run {
+      wipeBackupPassword()
+      wipeRestoreState(clearFile = true)
+      return
+    }
+    when (action) {
+      BackupOperationKind.BACKUP_TO_DRIVE -> {
+        val password = pendingBackupPassword ?: return
+        pendingBackupPassword = null
+        val includeMedia = pendingBackupIncludeMedia
+        backupJob?.cancel()
+        backupJob =
+          viewModelScope.launch {
+            backupStateFlow.value =
+              BackupOperationState.Working(
+                kind = BackupOperationKind.BACKUP_TO_DRIVE,
+                progress = 0f,
+                stageLabelRes = R.string.backup_working_creating,
+              )
+            try {
+              val res =
+                repo.backupToGoogleDrive(
+                  uid = approved.profile.uid,
+                  password = password,
+                  includeMedia = includeMedia,
+                  hideOnlineStatus = approved.profile.hideOnlineStatus,
+                  hideLastSeen = approved.profile.hideLastSeen,
+                  accessToken = accessToken,
+                  onProgress = { progress ->
+                    val stageRes =
+                      if (progress < 0.55f) R.string.backup_working_creating
+                      else R.string.backup_working_uploading
+                    backupStateFlow.value =
+                      BackupOperationState.Working(
+                        kind = BackupOperationKind.BACKUP_TO_DRIVE,
+                        progress = progress,
+                        stageLabelRes = stageRes,
+                      )
+                  },
+                )
+              backupStateFlow.value =
+                BackupOperationState.Success(
+                  kind = BackupOperationKind.BACKUP_TO_DRIVE,
+                  summary = res.summary,
+                )
+            } catch (ce: CancellationException) {
+              throw ce
+            } catch (be: BackupException) {
+              backupStateFlow.value = BackupOperationState.Error(be.kind, be.message)
+            } catch (t: Throwable) {
+              backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN, t.localizedMessage)
+            } finally {
+              Arrays.fill(password, '\u0000')
+            }
+          }
+      }
+      BackupOperationKind.RESTORE_FROM_DRIVE -> {
+        val password = pendingRestorePassword ?: return
+        backupJob?.cancel()
+        backupJob =
+          viewModelScope.launch {
+            backupStateFlow.value =
+              BackupOperationState.Working(
+                kind = BackupOperationKind.RESTORE_FROM_DRIVE,
+                progress = 0f,
+                stageLabelRes = R.string.backup_working_downloading,
+              )
+            try {
+              val (_, downloadedFile) =
+                repo.downloadDriveBackupToManagedFile(
+                  accessToken = accessToken,
+                  onProgress = { progress ->
+                    backupStateFlow.value =
+                      BackupOperationState.Working(
+                        kind = BackupOperationKind.RESTORE_FROM_DRIVE,
+                        progress = progress,
+                        stageLabelRes = R.string.backup_working_downloading,
+                      )
+                  },
+                )
+              pendingRestoreFile = downloadedFile
+              pendingRestoreSource = BackupSource.GOOGLE_DRIVE
+              backupStateFlow.value =
+                BackupOperationState.Working(
+                  kind = BackupOperationKind.RESTORE_FROM_DRIVE,
+                  progress = null,
+                  stageLabelRes = R.string.backup_working_verifying,
+                )
+              val summary =
+                repo.inspectEncryptedBackupFile(
+                  expectedUid = approved.profile.uid,
+                  password = password,
+                  encryptedFile = downloadedFile,
+                )
+              backupStateFlow.value =
+                BackupOperationState.AwaitingRestoreConfirm(
+                  source = BackupSource.GOOGLE_DRIVE,
+                  summary = summary,
+                )
+            } catch (ce: CancellationException) {
+              wipeRestoreState(clearFile = true)
+              throw ce
+            } catch (be: BackupException) {
+              wipeRestoreState(clearFile = true)
+              backupStateFlow.value = BackupOperationState.Error(be.kind, be.message)
+            } catch (t: Throwable) {
+              wipeRestoreState(clearFile = true)
+              backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN, t.localizedMessage)
+            }
+          }
+      }
+      else -> {
+        wipeBackupPassword()
+        wipeRestoreState(clearFile = true)
+      }
+    }
+  }
+
+  fun exportBackupToUri(destinationUri: Uri) {
+    val repo = backupRepo ?: run {
+      wipeBackupPassword()
+      backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN)
+      return
+    }
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: run {
+      wipeBackupPassword()
+      return
+    }
+    val password = pendingBackupPassword ?: return
+    pendingBackupPassword = null
+    val includeMedia = pendingBackupIncludeMedia
+    backupJob?.cancel()
+    backupJob =
+      viewModelScope.launch {
+        backupStateFlow.value =
+          BackupOperationState.Working(
+            kind = BackupOperationKind.EXPORT_FILE,
+            progress = 0f,
+            stageLabelRes = R.string.backup_working_creating,
+          )
+        try {
+          val res =
+            repo.exportEncryptedBackupToUri(
+              uid = approved.profile.uid,
+              password = password,
+              includeMedia = includeMedia,
+              hideOnlineStatus = approved.profile.hideOnlineStatus,
+              hideLastSeen = approved.profile.hideLastSeen,
+              destinationUri = destinationUri,
+              onProgress = { progress ->
+                backupStateFlow.value =
+                  BackupOperationState.Working(
+                    kind = BackupOperationKind.EXPORT_FILE,
+                    progress = progress,
+                    stageLabelRes = R.string.backup_working_creating,
+                  )
+              },
+            )
+          backupStateFlow.value =
+            BackupOperationState.Success(
+              kind = BackupOperationKind.EXPORT_FILE,
+              summary = res.summary,
+            )
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (be: BackupException) {
+          backupStateFlow.value = BackupOperationState.Error(be.kind, be.message)
+        } catch (t: Throwable) {
+          backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.FILE_IO_ERROR, t.localizedMessage)
+        } finally {
+          Arrays.fill(password, '\u0000')
+        }
+      }
+  }
+
+  fun inspectImportFromUri(sourceUri: Uri) {
+    val repo = backupRepo ?: run {
+      wipeRestoreState(clearFile = true)
+      backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN)
+      return
+    }
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: run {
+      wipeRestoreState(clearFile = true)
+      return
+    }
+    val password = pendingRestorePassword ?: return
+    backupJob?.cancel()
+    backupJob =
+      viewModelScope.launch {
+        backupStateFlow.value =
+          BackupOperationState.Working(
+            kind = BackupOperationKind.IMPORT_FILE,
+            progress = null,
+            stageLabelRes = R.string.backup_working_verifying,
+          )
+        try {
+          val localCopy = repo.copyUriToManagedEncryptedFile(sourceUri)
+          pendingRestoreFile = localCopy
+          pendingRestoreSource = BackupSource.LOCAL_FILE
+          val summary =
+            repo.inspectEncryptedBackupFile(
+              expectedUid = approved.profile.uid,
+              password = password,
+              encryptedFile = localCopy,
+            )
+          backupStateFlow.value =
+            BackupOperationState.AwaitingRestoreConfirm(
+              source = BackupSource.LOCAL_FILE,
+              summary = summary,
+            )
+        } catch (ce: CancellationException) {
+          wipeRestoreState(clearFile = true)
+          throw ce
+        } catch (be: BackupException) {
+          wipeRestoreState(clearFile = true)
+          backupStateFlow.value = BackupOperationState.Error(be.kind, be.message)
+        } catch (t: Throwable) {
+          wipeRestoreState(clearFile = true)
+          backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.FILE_IO_ERROR, t.localizedMessage)
+        }
+      }
+  }
+
+  fun confirmPendingRestore() {
+    val repo = backupRepo ?: return
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: run {
+      wipeRestoreState(clearFile = true)
+      backupStateFlow.value = BackupOperationState.Idle
+      return
+    }
+    val file = pendingRestoreFile ?: run {
+      wipeRestoreState(clearFile = true)
+      backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.BACKUP_NOT_FOUND)
+      return
+    }
+    val password = pendingRestorePassword ?: run {
+      wipeRestoreState(clearFile = true)
+      backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.WRONG_PASSWORD_OR_CORRUPTED)
+      return
+    }
+    val source = pendingRestoreSource ?: BackupSource.LOCAL_FILE
+    val kind =
+      if (source == BackupSource.GOOGLE_DRIVE) BackupOperationKind.RESTORE_FROM_DRIVE
+      else BackupOperationKind.IMPORT_FILE
+
+    // Detach ownership immediately so cleanup always runs safely.
+    pendingRestoreFile = null
+    pendingRestorePassword = null
+    pendingRestoreSource = null
+
+    backupJob?.cancel()
+    backupJob =
+      viewModelScope.launch {
+        backupStateFlow.value =
+          BackupOperationState.Working(
+            kind = kind,
+            progress = 0f,
+            stageLabelRes = R.string.backup_working_restoring,
+          )
+        try {
+          val result =
+            repo.restoreFromEncryptedFile(
+              expectedUid = approved.profile.uid,
+              password = password,
+              encryptedFile = file,
+              onProgress = { progress ->
+                backupStateFlow.value =
+                  BackupOperationState.Working(
+                    kind = kind,
+                    progress = progress,
+                    stageLabelRes = R.string.backup_working_restoring,
+                  )
+              },
+            )
+          chatRepo.invalidateCachedStore(approved.profile.uid)
+          val (hideOnline, hideLastSeen) = result.privacySettings
+          if (hideOnline != null || hideLastSeen != null) {
+            runCatching {
+              authRepo.updatePrivacy(
+                hideOnlineStatus = hideOnline ?: approved.profile.hideOnlineStatus,
+                hideLastSeen = hideLastSeen ?: approved.profile.hideLastSeen,
+              )
+            }
+          }
+          if (result.needsLocalIdentityRecovery) {
+            authRepo.notifyLocalIdentityChanged()
+          }
+          backupStateFlow.value =
+            BackupOperationState.Success(
+              kind = kind,
+              summary = result.summary,
+              needsIdentityRecovery = result.needsLocalIdentityRecovery,
+            )
+        } catch (ce: CancellationException) {
+          throw ce
+        } catch (be: BackupException) {
+          backupStateFlow.value = BackupOperationState.Error(be.kind, be.message)
+        } catch (t: Throwable) {
+          backupStateFlow.value = BackupOperationState.Error(BackupErrorKind.UNKNOWN, t.localizedMessage)
+        } finally {
+          Arrays.fill(password, '\u0000')
+          runCatching { file.delete() }
+        }
+      }
+  }
+
+  fun cancelPendingRestore() {
+    wipeRestoreState(clearFile = true)
+    backupStateFlow.value = BackupOperationState.Idle
+  }
+
+  fun dismissBackupStatus() {
+    backupStateFlow.value = BackupOperationState.Idle
+  }
+
+  private fun wipeBackupPassword() {
+    pendingBackupPassword?.let { Arrays.fill(it, '\u0000') }
+    pendingBackupPassword = null
+  }
+
+  private fun wipeRestoreState(clearFile: Boolean) {
+    pendingRestorePassword?.let { Arrays.fill(it, '\u0000') }
+    pendingRestorePassword = null
+    if (clearFile) {
+      pendingRestoreFile?.let { runCatching { it.delete() } }
+      pendingRestoreFile = null
+      pendingRestoreSource = null
+    }
+  }
+
+  private fun clearBackupSecretsAndStaging() {
+    backupJob?.cancel()
+    backupJob = null
+    pendingDriveAction = null
+    wipeBackupPassword()
+    wipeRestoreState(clearFile = true)
+    backupRepo?.clearStagingArtifacts()
+  }
+
+  override fun onCleared() {
+    clearBackupSecretsAndStaging()
+    super.onCleared()
+  }
+
   private fun runAction(
     successMessage: String? = null,
     block: suspend () -> AmKaResult<Unit>,
@@ -1232,6 +1654,7 @@ class AppViewModel(
       isAppForegroundFlow: StateFlow<Boolean> = MutableStateFlow(true),
       attachmentStorage: LocalAttachmentStorage? = null,
       updateRepo: AppUpdateRepository? = null,
+      backupRepo: BackupRepository? = null,
       onScheduleBackgroundNotifications: (String) -> Unit = {},
       onCancelBackgroundNotifications: () -> Unit = {},
     ): ViewModelProvider.Factory =
@@ -1245,6 +1668,7 @@ class AppViewModel(
             isAppForegroundFlow = isAppForegroundFlow,
             attachmentStorage = attachmentStorage,
             updateRepo = updateRepo,
+            backupRepo = backupRepo,
             onScheduleBackgroundNotifications = onScheduleBackgroundNotifications,
             onCancelBackgroundNotifications = onCancelBackgroundNotifications,
           ) as T
@@ -1261,6 +1685,7 @@ private data class FeedbackAndAuxState(
   val contactLookupState: ContactLookupUiState,
   val updateInstallState: AppUpdateInstallState,
   val showUpdateDialog: Boolean,
+  val backupState: BackupOperationState,
 )
 
 private data class ChatsBundleState(

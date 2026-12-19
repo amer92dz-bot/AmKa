@@ -26,6 +26,8 @@
 -keep class com.amka.ubayusuf.core.crypto.Wire**$* { *; }
 -keep class com.amka.ubayusuf.core.preferences.LocalContact** { *; }
 -keep class com.amka.ubayusuf.core.preferences.LocalContact**$* { *; }
+-keep class com.amka.ubayusuf.core.backup.** { *; }
+-keep class com.amka.ubayusuf.core.backup.**$* { *; }
 
 # Type-safe Navigation Compose @Serializable routes
 -keep class com.amka.ubayusuf.ui.shell.*Route* { *; }

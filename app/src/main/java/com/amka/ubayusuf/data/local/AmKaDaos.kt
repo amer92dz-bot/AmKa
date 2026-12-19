@@ -78,6 +78,9 @@ interface MessageDao {
   @Query("SELECT * FROM messages WHERE messageId = :messageId LIMIT 1")
   suspend fun getMessage(messageId: String): MessageEntity?
 
+  @Query("SELECT * FROM messages ORDER BY sentAtMs ASC")
+  suspend fun getAllMessagesOnce(): List<MessageEntity>
+
   @Query(
     "SELECT * FROM messages WHERE conversationId = :conversationId AND senderUid != :selfUid AND isRead = 0"
   )

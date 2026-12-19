@@ -7,6 +7,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,8 +46,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,6 +72,10 @@ import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.remote.FamilyMemberOverview
 import com.amka.ubayusuf.data.remote.SecurityAlertDoc
 import com.amka.ubayusuf.data.remote.UserProfileDoc
+import android.net.Uri
+import com.amka.ubayusuf.core.backup.BackupFormatConstants
+import com.amka.ubayusuf.data.backup.DriveAuthOutcome
+import com.amka.ubayusuf.data.backup.DriveAuthorizationHelper
 import com.amka.ubayusuf.data.update.AppUpdateInstallState
 import com.amka.ubayusuf.data.update.AppUpdateMetadata
 import com.amka.ubayusuf.ui.ContactLookupUiState
@@ -140,8 +147,24 @@ fun MainShellScreen(
   onNotificationPermissionPrompted: () -> Unit = {},
   isSyncDegraded: Boolean = false,
   messageRequests: List<ConversationEntity> = emptyList(),
+  backupState: BackupOperationState = BackupOperationState.Idle,
+  driveAuthorizationHelper: DriveAuthorizationHelper? = null,
+  onPrepareDriveBackup: (password: CharArray, includeMedia: Boolean) -> Unit = { _, _ -> },
+  onPrepareDriveRestore: (password: CharArray) -> Unit = {},
+  onPrepareFileExport: (password: CharArray, includeMedia: Boolean) -> Unit = { _, _ -> },
+  onPrepareFileImport: (password: CharArray) -> Unit = {},
+  onDriveAuthorized: (accessToken: String) -> Unit = {},
+  onDriveAuthDenied: () -> Unit = {},
+  onDriveAuthFailed: (String?) -> Unit = {},
+  onExportBackupToUri: (Uri) -> Unit = {},
+  onInspectImportFromUri: (Uri) -> Unit = {},
+  onCancelPendingFileAction: () -> Unit = {},
+  onConfirmRestore: () -> Unit = {},
+  onCancelRestore: () -> Unit = {},
+  onDismissBackupStatus: () -> Unit = {},
 ) {
   val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
   val navController = rememberNavController()
   val backStackEntry by navController.currentBackStackEntryAsState()
   val snackbarHostState = remember { SnackbarHostState() }
@@ -160,6 +183,63 @@ fun MainShellScreen(
       hasNotificationPermission = granted
       showNotificationRationale = !granted
     }
+
+  val driveAuthLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+      val helper = driveAuthorizationHelper
+      if (helper == null) {
+        onDriveAuthFailed(null)
+        return@rememberLauncherForActivityResult
+      }
+      when (val outcome = helper.handleAuthorizationResult(context, result.resultCode, result.data)) {
+        is DriveAuthOutcome.Authorized -> onDriveAuthorized(outcome.accessToken)
+        DriveAuthOutcome.Denied -> onDriveAuthDenied()
+        is DriveAuthOutcome.Failed -> onDriveAuthFailed(outcome.message)
+        is DriveAuthOutcome.ResolutionRequired -> onDriveAuthFailed(null)
+      }
+    }
+
+  val exportBackupLauncher =
+    rememberLauncherForActivityResult(
+      ActivityResultContracts.CreateDocument(BackupFormatConstants.EXPORT_MIME_TYPE)
+    ) { uri ->
+      if (uri != null) {
+        onExportBackupToUri(uri)
+      } else {
+        onCancelPendingFileAction()
+      }
+    }
+
+  val importBackupLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+      if (uri != null) {
+        onInspectImportFromUri(uri)
+      } else {
+        onCancelPendingFileAction()
+      }
+    }
+
+  val launchIncrementalDriveAuth: () -> Unit = {
+    val helper = driveAuthorizationHelper
+    if (helper == null) {
+      onDriveAuthFailed(null)
+    } else {
+      coroutineScope.launch {
+        when (val outcome = helper.requestDriveAppDataAccess(context)) {
+          is DriveAuthOutcome.Authorized -> onDriveAuthorized(outcome.accessToken)
+          is DriveAuthOutcome.ResolutionRequired -> {
+            runCatching {
+              driveAuthLauncher.launch(IntentSenderRequest.Builder(outcome.pendingIntent).build())
+            }.onFailure { err ->
+              onDriveAuthFailed(err.localizedMessage)
+            }
+          }
+          DriveAuthOutcome.Denied -> onDriveAuthDenied()
+          is DriveAuthOutcome.Failed -> onDriveAuthFailed(outcome.message)
+        }
+      }
+    }
+  }
 
   LaunchedEffect(shouldPromptNotificationPermission, hasNotificationPermission) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -407,6 +487,26 @@ fun MainShellScreen(
                 onUpdateUsername = onUpdateUsername,
                 updateInstallState = updateInstallState,
                 onCheckForUpdates = onCheckForUpdates,
+                backupState = backupState,
+                onStartDriveBackup = { password, includeMedia ->
+                  onPrepareDriveBackup(password, includeMedia)
+                  launchIncrementalDriveAuth()
+                },
+                onStartFileExport = { password, includeMedia ->
+                  onPrepareFileExport(password, includeMedia)
+                  exportBackupLauncher.launch(BackupFormatConstants.DRIVE_APPDATA_FILE_NAME)
+                },
+                onStartDriveRestore = { password ->
+                  onPrepareDriveRestore(password)
+                  launchIncrementalDriveAuth()
+                },
+                onStartFileImport = { password ->
+                  onPrepareFileImport(password)
+                  importBackupLauncher.launch(arrayOf(BackupFormatConstants.EXPORT_MIME_TYPE, "*/*"))
+                },
+                onConfirmRestore = onConfirmRestore,
+                onCancelRestore = onCancelRestore,
+                onDismissBackupStatus = onDismissBackupStatus,
               )
             }
           }

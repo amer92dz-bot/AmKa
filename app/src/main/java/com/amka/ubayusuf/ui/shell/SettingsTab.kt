@@ -77,6 +77,14 @@ fun SettingsTab(
   updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
   onCheckForUpdates: () -> Unit = {},
   onOpenAvailableUpdate: () -> Unit = {},
+  backupState: BackupOperationState = BackupOperationState.Idle,
+  onStartDriveBackup: (password: CharArray, includeMedia: Boolean) -> Unit = { _, _ -> },
+  onStartFileExport: (password: CharArray, includeMedia: Boolean) -> Unit = { _, _ -> },
+  onStartDriveRestore: (password: CharArray) -> Unit = {},
+  onStartFileImport: (password: CharArray) -> Unit = {},
+  onConfirmRestore: () -> Unit = {},
+  onCancelRestore: () -> Unit = {},
+  onDismissBackupStatus: () -> Unit = {},
 ) {
   val context = LocalContext.current
   var showDeleteDialog by remember { mutableStateOf(false) }
@@ -322,6 +330,19 @@ fun SettingsTab(
           )
         }
       }
+
+      // Encrypted Backup & Restore
+      BackupRestoreSection(
+        backupState = backupState,
+        isBusy = isBusy,
+        onStartDriveBackup = onStartDriveBackup,
+        onStartFileExport = onStartFileExport,
+        onStartDriveRestore = onStartDriveRestore,
+        onStartFileImport = onStartFileImport,
+        onConfirmRestore = onConfirmRestore,
+        onCancelRestore = onCancelRestore,
+        onDismissStatus = onDismissBackupStatus,
+      )
 
       // App Version & Self-Update
       Card(

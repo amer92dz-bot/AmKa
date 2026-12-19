@@ -239,6 +239,38 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     }
   }
 
+  suspend fun replaceLocalContactsAndDeclinedPeers(
+    uid: String,
+    contacts: List<LocalContact>,
+    declinedPeerUids: Set<String>,
+  ) {
+    val scope = vaultScopeForUid(uid)
+    val contactsKey = Keys.localContacts(scope)
+    val declinedKey = Keys.declinedPeerUids(scope)
+    val cleanedContacts =
+      contacts
+        .filter { it.uid.isNotBlank() && it.uid != uid }
+        .distinctBy { it.uid }
+        .sortedBy { it.fullName.lowercase() }
+    val cleanedDeclined =
+      declinedPeerUids
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && it != uid }
+        .distinct()
+    dataStore.edit { prefs ->
+      if (cleanedContacts.isEmpty()) {
+        prefs.remove(contactsKey)
+      } else {
+        prefs[contactsKey] = jsonCodec.encodeToString(cleanedContacts)
+      }
+      if (cleanedDeclined.isEmpty()) {
+        prefs.remove(declinedKey)
+      } else {
+        prefs[declinedKey] = jsonCodec.encodeToString(cleanedDeclined)
+      }
+    }
+  }
+
   private fun decodeContacts(raw: String?): List<LocalContact> {
     if (raw.isNullOrBlank()) return emptyList()
     return runCatching { jsonCodec.decodeFromString<List<LocalContact>>(raw) }
