@@ -52,6 +52,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +60,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -126,6 +128,8 @@ data class AppUiState(
   val updateInstallState: AppUpdateInstallState = AppUpdateInstallState.Idle,
   val showUpdateDialog: Boolean = false,
   val backupState: BackupOperationState = BackupOperationState.Idle,
+  val chatHeadsEnabled: Boolean = false,
+  val chatHeadsShowName: Boolean = false,
 )
 
 private data class FeedbackState(
@@ -150,6 +154,8 @@ class AppViewModel(
   private val backupRepo: BackupRepository? = null,
   private val onScheduleBackgroundNotifications: (String) -> Unit = {},
   private val onCancelBackgroundNotifications: () -> Unit = {},
+  private val onDismissChatHeadForPeer: (String) -> Unit = {},
+  private val onStopAndClearChatHeads: () -> Unit = {},
 ) : ViewModel() {
 
   private val feedback = MutableStateFlow(FeedbackState())
@@ -161,6 +167,7 @@ class AppViewModel(
   private val updateInstallStateFlow = MutableStateFlow<AppUpdateInstallState>(AppUpdateInstallState.Idle)
   private val showUpdateDialogFlow = MutableStateFlow(false)
   private val backupStateFlow = MutableStateFlow<BackupOperationState>(BackupOperationState.Idle)
+  private val pendingDeepLinkPeer = MutableStateFlow<Pair<String, String>?>(null)
 
   private var lastOnlineSessionProfile: UserProfileDoc? = null
   private var typingClearJob: Job? = null
@@ -211,6 +218,7 @@ class AppViewModel(
         .collect { approvedUid ->
           if (approvedUid == null) {
             onCancelBackgroundNotifications()
+            onStopAndClearChatHeads()
             autoUpdateCheckedUid = null
             updateDownloadJob?.cancel()
             updateDownloadJob = null
@@ -420,14 +428,26 @@ class AppViewModel(
       )
     }
 
+  private val chatHeadsPrefsFlow: Flow<Pair<Boolean, Boolean>> =
+    gateFlow
+      .map { (it as? AccountGateState.Approved)?.profile?.uid }
+      .distinctUntilChanged()
+      .flatMapLatest { uid ->
+        combine(
+          prefsRepo.observeChatHeadsEnabled(uid),
+          prefsRepo.observeChatHeadsShowName(uid),
+        ) { enabled, showName -> enabled to showName }
+      }
+
   val uiState: StateFlow<AppUiState> =
     combine(
-        prefsRepo.preferences,
+        combine(prefsRepo.preferences, chatHeadsPrefsFlow) { prefs, chatHeads -> prefs to chatHeads },
         gateFlow,
         vaultReadyFlow,
         feedbackAndDraftFlow,
         contactsAndChatsFlow,
-      ) { prefs, gate, isVaultOpen, aux, bundle ->
+      ) { prefsAndChatHeads, gate, isVaultOpen, aux, bundle ->
+        val (prefs, chatHeads) = prefsAndChatHeads
         AppUiState(
           preferences = prefs,
           gateState = gate,
@@ -456,9 +476,39 @@ class AppViewModel(
           updateInstallState = aux.updateInstallState,
           showUpdateDialog = aux.showUpdateDialog,
           backupState = aux.backupState,
+          chatHeadsEnabled = chatHeads.first,
+          chatHeadsShowName = chatHeads.second,
         )
       }
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
+
+  init {
+    viewModelScope.launch {
+      combine(
+        pendingDeepLinkPeer,
+        gateFlow,
+        localContactsFlow,
+        conversationsFlow,
+      ) { pending, gate, contacts, convs ->
+        Triple(pending, gate as? AccountGateState.Approved, contacts to convs)
+      }.collect { (pending, approved, lists) ->
+        if (pending == null || approved == null) return@collect
+        val (peerUid, requestedName) = pending
+        val (contacts, convs) = lists
+        val contact = contacts.firstOrNull { it.uid == peerUid }
+        val conv = convs.firstOrNull { it.peerUid == peerUid }
+        if (contact != null || conv != null) {
+          val resolvedName =
+            requestedName.ifBlank { null }
+              ?: contact?.fullName?.ifBlank { null }
+              ?: conv?.peerNameSnapshot?.ifBlank { null }
+              ?: peerUid
+          pendingDeepLinkPeer.value = null
+          openConversation(peerUid, resolvedName)
+        }
+      }
+    }
+  }
 
   fun setThemeMode(mode: ThemeMode) {
     viewModelScope.launch { prefsRepo.setThemeMode(mode) }
@@ -666,14 +716,43 @@ class AppViewModel(
     viewModelScope.launch { prefsRepo.setNotificationPermissionPrompted(true) }
   }
 
+  fun setChatHeadsEnabled(enabled: Boolean) {
+    val uid = (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid ?: return
+    viewModelScope.launch {
+      prefsRepo.setChatHeadsEnabled(uid, enabled)
+      if (!enabled) {
+        onStopAndClearChatHeads()
+      }
+    }
+  }
+
+  fun setChatHeadsShowName(showName: Boolean) {
+    val uid = (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid ?: return
+    viewModelScope.launch { prefsRepo.setChatHeadsShowName(uid, showName) }
+  }
+
+  fun handleOpenConversationIntent(peerUid: String, peerName: String?) {
+    val trimmedUid = peerUid.trim()
+    if (trimmedUid.isBlank()) return
+    pendingDeepLinkPeer.value = trimmedUid to peerName?.trim().orEmpty()
+  }
+
   fun signOut() {
     viewModelScope.launch {
       activeActionCount.update { it + 1 }
       try {
+        val currentUid =
+          (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid
+            ?: authRepo.authUidFlow.firstOrNull()
         feedback.value = FeedbackState()
         onCancelBackgroundNotifications()
+        onStopAndClearChatHeads()
+        if (!currentUid.isNullOrBlank()) {
+          runCatching { prefsRepo.clearChatHeadPreferences(currentUid) }
+        }
         clearTypingIndicator()
         pendingAttachmentDraft.value = null
+        pendingDeepLinkPeer.value = null
         contactSearchJob?.cancel()
         contactLookupStateFlow.value = ContactLookupUiState.Idle
         clearBackupSecretsAndStaging()
@@ -711,9 +790,17 @@ class AppViewModel(
         uiState.value.messageRequests.map { it.peerUid } +
         uiState.value.familyOverviews.map { it.profile.uid })
         .distinct()
+    val currentUid = (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid
     onCancelBackgroundNotifications()
+    onStopAndClearChatHeads()
+    pendingDeepLinkPeer.value = null
     chatRepo.stopSync()
-    runAction { authRepo.deleteCurrentAccount(peers) }
+    runAction {
+      if (!currentUid.isNullOrBlank()) {
+        runCatching { prefsRepo.clearChatHeadPreferences(currentUid) }
+      }
+      authRepo.deleteCurrentAccount(peers)
+    }
   }
 
   fun openConversation(peerUid: String, peerName: String) {
@@ -725,6 +812,7 @@ class AppViewModel(
     val isAllowedPeer =
       uiState.value.localContacts.any { it.uid == peerUid } || matchingConv != null
     if (!isAllowedPeer) return
+    onDismissChatHeadForPeer(peerUid)
     viewModelScope.launch {
       try {
         val convId = chatRepo.openConversation(selfUid, peerUid, peerName)
@@ -1655,6 +1743,8 @@ class AppViewModel(
       backupRepo: BackupRepository? = null,
       onScheduleBackgroundNotifications: (String) -> Unit = {},
       onCancelBackgroundNotifications: () -> Unit = {},
+      onDismissChatHeadForPeer: (String) -> Unit = {},
+      onStopAndClearChatHeads: () -> Unit = {},
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -1669,6 +1759,8 @@ class AppViewModel(
             backupRepo = backupRepo,
             onScheduleBackgroundNotifications = onScheduleBackgroundNotifications,
             onCancelBackgroundNotifications = onCancelBackgroundNotifications,
+            onDismissChatHeadForPeer = onDismissChatHeadForPeer,
+            onStopAndClearChatHeads = onStopAndClearChatHeads,
           ) as T
         }
       }

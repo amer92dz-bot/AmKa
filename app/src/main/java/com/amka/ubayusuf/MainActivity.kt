@@ -1,5 +1,6 @@
 package com.amka.ubayusuf
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -16,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -23,10 +25,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amka.ubayusuf.chatheads.ChatHeadConstants
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
 import com.amka.ubayusuf.data.auth.AccountGateState
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.notifications.InboundNotificationScheduler
+import kotlinx.coroutines.flow.MutableStateFlow
 import com.amka.ubayusuf.ui.AppUiState
 import com.amka.ubayusuf.ui.AppViewModel
 import com.amka.ubayusuf.ui.auth.AuthScreen
@@ -39,8 +43,26 @@ import com.amka.ubayusuf.ui.shell.MainShellScreen
 import com.amka.ubayusuf.ui.theme.AmKaTheme
 
 class MainActivity : ComponentActivity() {
+  private val pendingChatHeadTarget = MutableStateFlow<Pair<String, String?>?>(null)
+
+  private fun extractChatHeadTarget(intent: Intent?) {
+    val peerUid = intent?.getStringExtra(ChatHeadConstants.EXTRA_OPEN_PEER_UID)?.takeIf { it.isNotBlank() }
+      ?: return
+    val peerName = intent.getStringExtra(ChatHeadConstants.EXTRA_OPEN_PEER_NAME)
+    pendingChatHeadTarget.value = peerUid to peerName
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    extractChatHeadTarget(intent)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (savedInstanceState == null) {
+      extractChatHeadTarget(intent)
+    }
     enableEdgeToEdge()
     val container = (application as AmKaApplication).container
     setContent {
@@ -56,14 +78,25 @@ class MainActivity : ComponentActivity() {
               updateRepo = container.appUpdateRepository,
               backupRepo = container.backupRepository,
               onScheduleBackgroundNotifications = { uid ->
-                InboundNotificationScheduler.scheduleForApprovedUser(applicationContext, uid)
+                runCatching {
+                  InboundNotificationScheduler.scheduleForApprovedUser(applicationContext, uid)
+                }
               },
               onCancelBackgroundNotifications = {
-                InboundNotificationScheduler.cancelAll(applicationContext)
+                runCatching { InboundNotificationScheduler.cancelAll(applicationContext) }
               },
+              onDismissChatHeadForPeer = container.chatHeadController::dismissForPeer,
+              onStopAndClearChatHeads = container.chatHeadController::clearAllAndStop,
             )
         )
       val uiState by appViewModel.uiState.collectAsStateWithLifecycle()
+      val bubbleTarget by pendingChatHeadTarget.collectAsStateWithLifecycle()
+
+      LaunchedEffect(bubbleTarget) {
+        val target = bubbleTarget ?: return@LaunchedEffect
+        pendingChatHeadTarget.value = null
+        appViewModel.handleOpenConversationIntent(target.first, target.second)
+      }
 
       LocalizedLayoutProvider(appLanguage = uiState.preferences.language) { localeState ->
         AmKaTheme(
@@ -142,6 +175,8 @@ class MainActivity : ComponentActivity() {
               onConfirmRestore = appViewModel::confirmPendingRestore,
               onCancelRestore = appViewModel::cancelPendingRestore,
               onDismissBackupStatus = appViewModel::dismissBackupStatus,
+              onSetChatHeadsEnabled = appViewModel::setChatHeadsEnabled,
+              onSetChatHeadsShowName = appViewModel::setChatHeadsShowName,
             )
           }
         }
@@ -207,6 +242,8 @@ fun AmKaRootContent(
   onConfirmRestore: () -> Unit = {},
   onCancelRestore: () -> Unit = {},
   onDismissBackupStatus: () -> Unit = {},
+  onSetChatHeadsEnabled: (Boolean) -> Unit = {},
+  onSetChatHeadsShowName: (Boolean) -> Unit = {},
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -318,6 +355,10 @@ fun AmKaRootContent(
             onConfirmRestore = onConfirmRestore,
             onCancelRestore = onCancelRestore,
             onDismissBackupStatus = onDismissBackupStatus,
+            chatHeadsEnabled = uiState.chatHeadsEnabled,
+            chatHeadsShowName = uiState.chatHeadsShowName,
+            onSetChatHeadsEnabled = onSetChatHeadsEnabled,
+            onSetChatHeadsShowName = onSetChatHeadsShowName,
           )
         }
       }

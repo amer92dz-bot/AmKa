@@ -289,4 +289,29 @@
     <string name="backup_err_drive_api">فشل طلب Google Drive. يرجى المحاولة لاحقاً.</string>
     <string name="backup_err_file_io">تعذّرت قراءة ملف النسخة الاحتياطية أو كتابته.</string>
     <string name="backup_err_generic">فشلت عملية النسخ الاحتياطي. يرجى المحاولة مرة أخرى.</string>
+
+    <!-- Floating Chat Heads & Notification Activation -->
+    <string name="notif_channel_chat_heads_name">فقاعات الدردشة العائمة</string>
+    <string name="notif_channel_chat_heads_desc">تظهر أثناء نشاط فقاعات الدردشة العائمة فوق التطبيقات الأخرى.</string>
+    <string name="chat_heads_notif_title">فقاعات الدردشة نشطة</string>
+    <string name="chat_heads_notif_body">%1$d فقاعة دردشة عائمة نشطة</string>
+    <string name="chat_heads_action_close_all">إغلاق الكل</string>
+    <string name="chat_heads_bubble_desc">فقاعة دردشة عائمة</string>
+    <string name="chat_heads_dismiss_desc">اسحب هنا لإغلاق الفقاعة</string>
+
+    <string name="settings_notifications_section">الإشعارات</string>
+    <string name="settings_notifications_status_on">الإشعارات مفعّلة</string>
+    <string name="settings_notifications_status_off">الإشعارات متوقفة</string>
+    <string name="settings_notifications_desc">احصل على تنبيه عند وصول رسائل مشفّرة جديدة أثناء إغلاق AmKa. يبقى محتوى الرسائل مخفياً.</string>
+    <string name="settings_notifications_enable_btn">تفعيل الإشعارات</string>
+
+    <string name="settings_chat_heads_section">فقاعات الدردشة</string>
+    <string name="settings_chat_heads_toggle">تفعيل فقاعات الدردشة العائمة</string>
+    <string name="settings_chat_heads_toggle_desc">إظهار فقاعات عائمة فوق التطبيقات الأخرى عند وصول رسائل جديدة.</string>
+    <string name="settings_chat_heads_show_name">إظهار اسم المرسل على الفقاعة</string>
+    <string name="settings_chat_heads_show_name_desc">مغلق افتراضياً للخصوصية. لا يظهر نص الرسائل على الفقاعات أبداً.</string>
+    <string name="settings_chat_heads_perm_allowed">الظهور فوق التطبيقات الأخرى: مسموح</string>
+    <string name="settings_chat_heads_perm_denied">الظهور فوق التطبيقات الأخرى: غير مسموح</string>
+    <string name="settings_chat_heads_grant_btn">منح إذن الظهور فوق التطبيقات</string>
+    <string name="settings_chat_heads_privacy_note">لحماية التشفير التام بين الطرفين، لا تعرض فقاعات الدردشة محتوى الرسائل أبداً.</string>
 </resources>

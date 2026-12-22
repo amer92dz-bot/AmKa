@@ -19,6 +19,8 @@
 # Manifest-declared application components and FileProvider
 -keep public class com.amka.ubayusuf.AmKaApplication
 -keep public class com.amka.ubayusuf.MainActivity
+-keep public class com.amka.ubayusuf.chatheads.ChatHeadService
+-keep public class com.amka.ubayusuf.chatheads.ChatHeadActionReceiver
 -keep public class androidx.core.content.FileProvider { *; }
 
 # End-to-end encrypted wire payloads & local encrypted contact list (kotlinx.serialization JSON)

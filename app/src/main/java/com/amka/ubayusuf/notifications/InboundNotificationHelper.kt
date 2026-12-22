@@ -36,6 +36,21 @@ object InboundNotificationHelper {
     manager.createNotificationChannel(channel)
   }
 
+  fun ensureChatHeadsNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    val channel =
+      NotificationChannel(
+        com.amka.ubayusuf.chatheads.ChatHeadConstants.CHANNEL_ID_CHAT_HEADS,
+        context.getString(R.string.notif_channel_chat_heads_name),
+        NotificationManager.IMPORTANCE_LOW,
+      ).apply {
+        description = context.getString(R.string.notif_channel_chat_heads_desc)
+        setShowBadge(false)
+      }
+    manager.createNotificationChannel(channel)
+  }
+
   fun hasPostNotificationsPermission(context: Context): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==

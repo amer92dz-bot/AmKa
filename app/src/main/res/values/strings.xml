@@ -289,4 +289,29 @@
     <string name="backup_err_drive_api">Google Drive request failed. Please try again later.</string>
     <string name="backup_err_file_io">Could not read or write the backup file.</string>
     <string name="backup_err_generic">Backup operation failed. Please try again.</string>
+
+    <!-- Floating Chat Heads & Notification Activation -->
+    <string name="notif_channel_chat_heads_name">Floating Chat Heads</string>
+    <string name="notif_channel_chat_heads_desc">Shows while floating chat head bubbles are active over other apps.</string>
+    <string name="chat_heads_notif_title">Chat heads active</string>
+    <string name="chat_heads_notif_body">%1$d floating chat bubble(s) active</string>
+    <string name="chat_heads_action_close_all">Close all</string>
+    <string name="chat_heads_bubble_desc">Floating chat bubble</string>
+    <string name="chat_heads_dismiss_desc">Drag here to close chat head</string>
+
+    <string name="settings_notifications_section">Notifications</string>
+    <string name="settings_notifications_status_on">Notifications are enabled</string>
+    <string name="settings_notifications_status_off">Notifications are disabled</string>
+    <string name="settings_notifications_desc">Get notified when new encrypted messages arrive while AmKa is closed. Message text stays hidden.</string>
+    <string name="settings_notifications_enable_btn">Enable notifications</string>
+
+    <string name="settings_chat_heads_section">Chat Heads</string>
+    <string name="settings_chat_heads_toggle">Enable floating chat heads</string>
+    <string name="settings_chat_heads_toggle_desc">Show Messenger-style floating bubbles over other apps when new messages arrive.</string>
+    <string name="settings_chat_heads_show_name">Show sender name on chat heads</string>
+    <string name="settings_chat_heads_show_name_desc">Off by default for privacy. Message text is never shown on bubbles.</string>
+    <string name="settings_chat_heads_perm_allowed">Display over other apps: Allowed</string>
+    <string name="settings_chat_heads_perm_denied">Display over other apps: Not allowed</string>
+    <string name="settings_chat_heads_grant_btn">Grant overlay permission</string>
+    <string name="settings_chat_heads_privacy_note">To protect end-to-end encryption, chat heads never display decrypted message content.</string>
 </resources>

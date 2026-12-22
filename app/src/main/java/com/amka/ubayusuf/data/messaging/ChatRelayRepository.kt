@@ -754,6 +754,7 @@ class ChatRelayRepository(
   private val remotePort: ChatRelayRemotePort = FirestoreChatRelayRemotePort(sparkProvider),
   private val attachmentStorage: LocalAttachmentStorage? = null,
   private val prefsRepo: UserPreferencesRepository? = null,
+  private val onBackgroundInboundMessage: ((selfUid: String, peerUid: String, peerName: String) -> Unit)? = null,
 ) {
   private val cryptoMutex = Mutex()
   private val listenerRegsLock = Any()
@@ -2155,6 +2156,7 @@ class ChatRelayRepository(
     var wasDeclinedInTx = false
     var wasInserted = false
     var resolvedRequestStatus = ConversationEntity.REQUEST_NONE
+    var resolvedPeerName = pending.senderUid
 
     localDb.withTransaction {
       if (isDeclinedFinal) {
@@ -2177,6 +2179,7 @@ class ChatRelayRepository(
             ?: localDb.memberDao().getAllMembersOnce().firstOrNull { it.uid == pending.senderUid }
               ?.let { "${it.firstName} ${it.lastName}".trim() }
             ?: pending.senderUid
+        resolvedPeerName = peerName
 
         localDb.messageDao().upsert(
           MessageEntity(
@@ -2232,6 +2235,11 @@ class ChatRelayRepository(
         messageId = messageId,
         ackType = DeliveryAckDoc.ACK_DELIVERED,
       )
+    }
+    if (wasInserted) {
+      runCatching {
+        onBackgroundInboundMessage?.invoke(selfUid, pending.senderUid, resolvedPeerName)
+      }
     }
     runCatching {
       remotePort.deleteRelayMessage(selfUid, relayDocId, pending.attachmentChunkCount)

@@ -1,5 +1,7 @@
 package com.amka.ubayusuf.ui.shell
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +19,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,13 +52,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amka.ubayusuf.BuildConfig
 import com.amka.ubayusuf.R
+import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.ThemeMode
 import com.amka.ubayusuf.data.auth.UsernamePolicy
 import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.data.update.AppUpdateInstallState
+import com.amka.ubayusuf.notifications.InboundNotificationHelper
 import com.amka.ubayusuf.ui.components.AmKaAvatar
 import com.amka.ubayusuf.ui.theme.AmKaAlertDialog
 import com.amka.ubayusuf.ui.update.appUpdateErrorMessage
@@ -85,12 +95,35 @@ fun SettingsTab(
   onConfirmRestore: () -> Unit = {},
   onCancelRestore: () -> Unit = {},
   onDismissBackupStatus: () -> Unit = {},
+  onRequestNotificationPermission: (() -> Unit)? = null,
+  chatHeadsEnabled: Boolean = false,
+  chatHeadsShowName: Boolean = false,
+  onSetChatHeadsEnabled: (Boolean) -> Unit = {},
+  onSetChatHeadsShowName: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
   var showDeleteDialog by remember { mutableStateOf(false) }
   var showUsernameDialog by remember { mutableStateOf(false) }
   var draftUsername by remember(profile.username) { mutableStateOf(profile.username.orEmpty()) }
   var usernameError by remember { mutableStateOf<String?>(null) }
+  var notificationsEnabled by remember {
+    mutableStateOf(InboundNotificationHelper.canPostNotifications(context))
+  }
+  var canDrawOverlays by remember {
+    mutableStateOf(OverlayPermissionHelper.canDrawOverlays(context))
+  }
+
+  DisposableEffect(lifecycleOwner, context) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        notificationsEnabled = InboundNotificationHelper.canPostNotifications(context)
+        canDrawOverlays = OverlayPermissionHelper.canDrawOverlays(context)
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
 
   Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
     Column(
@@ -287,6 +320,187 @@ fun SettingsTab(
               modifier = Modifier.testTag("settings_hide_last_seen_switch"),
             )
           }
+        }
+      }
+
+      // Notifications Activation Card
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_notifications_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.NotificationsActive,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_notifications_section),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Text(
+            text =
+              if (notificationsEnabled) stringResource(R.string.settings_notifications_status_on)
+              else stringResource(R.string.settings_notifications_status_off),
+            style = MaterialTheme.typography.titleSmall,
+            color =
+              if (notificationsEnabled) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("settings_notifications_status_text"),
+          )
+          Text(
+            text = stringResource(R.string.settings_notifications_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          if (!notificationsEnabled) {
+            Button(
+              onClick = {
+                if (onRequestNotificationPermission != null) {
+                  onRequestNotificationPermission()
+                } else {
+                  val intent =
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                      putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    }
+                  runCatching { context.startActivity(intent) }
+                }
+              },
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("settings_notifications_enable_button"),
+            ) {
+              Text(stringResource(R.string.settings_notifications_enable_btn))
+            }
+          }
+        }
+      }
+
+      // Floating Chat Heads (Bubbles) Card
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_chat_heads_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.ChatBubbleOutline,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_chat_heads_section),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_chat_heads_toggle),
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = stringResource(R.string.settings_chat_heads_toggle_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = chatHeadsEnabled,
+              enabled = !isBusy,
+              onCheckedChange = { checked ->
+                onSetChatHeadsEnabled(checked)
+                if (checked && !OverlayPermissionHelper.canDrawOverlays(context)) {
+                  runCatching {
+                    context.startActivity(OverlayPermissionHelper.buildOverlayPermissionIntent(context))
+                  }
+                }
+              },
+              modifier = Modifier.testTag("settings_chat_heads_toggle"),
+            )
+          }
+
+          HorizontalDivider()
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_chat_heads_show_name),
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = stringResource(R.string.settings_chat_heads_show_name_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = chatHeadsShowName,
+              enabled = !isBusy && chatHeadsEnabled,
+              onCheckedChange = onSetChatHeadsShowName,
+              modifier = Modifier.testTag("settings_chat_heads_show_name_toggle"),
+            )
+          }
+
+          Text(
+            text =
+              if (canDrawOverlays) stringResource(R.string.settings_chat_heads_perm_allowed)
+              else stringResource(R.string.settings_chat_heads_perm_denied),
+            style = MaterialTheme.typography.bodySmall,
+            color =
+              if (canDrawOverlays) MaterialTheme.colorScheme.primary
+              else MaterialTheme.colorScheme.error,
+            modifier = Modifier.testTag("settings_chat_heads_permission_status"),
+          )
+
+          if (!canDrawOverlays) {
+            OutlinedButton(
+              onClick = {
+                runCatching {
+                  context.startActivity(OverlayPermissionHelper.buildOverlayPermissionIntent(context))
+                }
+              },
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("settings_chat_heads_grant_button"),
+            ) {
+              Text(stringResource(R.string.settings_chat_heads_grant_btn))
+            }
+          }
+
+          Text(
+            text = stringResource(R.string.settings_chat_heads_privacy_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
         }
       }
 

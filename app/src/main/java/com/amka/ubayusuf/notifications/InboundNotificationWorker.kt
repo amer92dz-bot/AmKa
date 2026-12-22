@@ -5,6 +5,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.ListenableWorker
 import androidx.work.WorkerParameters
 import com.amka.ubayusuf.AmKaApplication
+import com.amka.ubayusuf.chatheads.ChatHeadBubble
+import com.amka.ubayusuf.chatheads.ChatHeadController
+import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.unwrapFirebaseException
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
@@ -68,6 +71,18 @@ class InboundRelayNotificationRunner(
   private val inboxPort: RelayInboxNotificationPort,
   private val prefsRepo: UserPreferencesRepository,
   private val expectedUid: String? = null,
+  private val chatHeadEnabledChecker: suspend (String) -> Boolean = { uid ->
+    prefsRepo.isChatHeadsEnabled(uid)
+  },
+  private val chatHeadShowNameChecker: suspend (String) -> Boolean = { uid ->
+    prefsRepo.isChatHeadsShowName(uid)
+  },
+  private val overlayPermissionChecker: () -> Boolean = {
+    OverlayPermissionHelper.canDrawOverlays(context)
+  },
+  private val onTriggerChatHead: (ChatHeadBubble) -> Unit = { bubble ->
+    (context.applicationContext as? AmKaApplication)?.container?.chatHeadController?.showOrUpdateBubble(bubble)
+  },
 ) {
   suspend fun execute(runAttemptCount: Int = 0): ListenableWorker.Result {
     val signedInUid = currentUidProvider()?.takeIf { it.isNotBlank() }
@@ -111,7 +126,9 @@ class InboundRelayNotificationRunner(
       return ListenableWorker.Result.success()
     }
 
-    val knownContacts = prefsRepo.getLocalContacts(signedInUid).mapTo(HashSet()) { it.uid }
+    val localContacts = prefsRepo.getLocalContacts(signedInUid)
+    val contactsByUid = localContacts.associateBy { it.uid }
+    val knownContacts = contactsByUid.keys
     val declinedPeers = prefsRepo.getDeclinedPeerUids(signedInUid)
     val filteredUnseen =
       unseen.filter { item ->
@@ -131,6 +148,34 @@ class InboundRelayNotificationRunner(
       filteredUnseen.count { item ->
         item.senderUid.isNotBlank() && item.senderUid !in knownContacts
       }
+
+    val chatHeadsEnabled = runCatching { chatHeadEnabledChecker(signedInUid) }.getOrDefault(false)
+    val hasOverlayPermission = runCatching { overlayPermissionChecker() }.getOrDefault(false)
+    if (chatHeadsEnabled && hasOverlayPermission) {
+      val showName = runCatching { chatHeadShowNameChecker(signedInUid) }.getOrDefault(false)
+      val groupedBySender = filteredUnseen.groupBy { it.senderUid }
+      groupedBySender.forEach { (senderUid, items) ->
+        val isBlankSender = senderUid.isBlank()
+        val contact = if (isBlankSender) null else contactsByUid[senderUid]
+        val isGeneric = isBlankSender || contact == null
+        val bubbleId =
+          if (isGeneric) ChatHeadController.GENERIC_BUBBLE_ID else senderUid
+        val latestTimestamp = items.maxOfOrNull { it.sentAtMs }?.takeIf { it > 0L }
+          ?: System.currentTimeMillis()
+        val bubble =
+          ChatHeadBubble(
+            id = bubbleId,
+            peerUid = if (isBlankSender) null else senderUid,
+            displayName = if (showName && !isGeneric) contact.fullName else null,
+            unreadCount = items.size.coerceAtLeast(1),
+            photoUrl = contact?.photoUrl,
+            isGeneric = isGeneric,
+            showName = showName && !isGeneric,
+            updatedAtMs = latestTimestamp,
+          )
+        runCatching { onTriggerChatHead(bubble) }
+      }
+    }
 
     val posted =
       InboundNotificationHelper.postGenericInboundNotification(
@@ -172,6 +217,9 @@ class InboundNotificationWorker(
         inboxPort = FirestoreRelayInboxNotificationPort(container.firebaseSparkProvider),
         prefsRepo = container.preferencesRepository,
         expectedUid = expectedUid,
+        onTriggerChatHead = { bubble ->
+          container.chatHeadController.showOrUpdateBubble(bubble)
+        },
       )
     return runner.execute(runAttemptCount)
   }

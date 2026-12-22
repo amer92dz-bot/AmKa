@@ -85,6 +85,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     fun localContacts(scope: String) = stringPreferencesKey("local_contacts_$scope")
     fun declinedPeerUids(scope: String) = stringPreferencesKey("declined_peer_uids_$scope")
     fun notifiedRelayIds(scope: String) = stringPreferencesKey("notified_relay_ids_$scope")
+    fun chatHeadsEnabled(scope: String) = booleanPreferencesKey("chat_heads_enabled_$scope")
+    fun chatHeadsShowName(scope: String) = booleanPreferencesKey("chat_heads_show_name_$scope")
   }
 
   private val jsonCodec = Json { ignoreUnknownKeys = true }
@@ -161,6 +163,8 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it.remove(Keys.localContacts(scope))
       it.remove(Keys.declinedPeerUids(scope))
       it.remove(Keys.notifiedRelayIds(scope))
+      it.remove(Keys.chatHeadsEnabled(scope))
+      it.remove(Keys.chatHeadsShowName(scope))
     }
   }
 
@@ -317,6 +321,46 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
   suspend fun clearNotifiedRelayIds(uid: String) {
     val key = Keys.notifiedRelayIds(vaultScopeForUid(uid))
     dataStore.edit { it.remove(key) }
+  }
+
+  fun observeChatHeadsEnabled(uid: String?): Flow<Boolean> {
+    if (uid.isNullOrBlank()) return kotlinx.coroutines.flow.flowOf(false)
+    val key = Keys.chatHeadsEnabled(vaultScopeForUid(uid))
+    return dataStore.data.map { prefs -> prefs[key] ?: false }
+  }
+
+  suspend fun isChatHeadsEnabled(uid: String): Boolean {
+    val key = Keys.chatHeadsEnabled(vaultScopeForUid(uid))
+    return dataStore.data.first()[key] ?: false
+  }
+
+  suspend fun setChatHeadsEnabled(uid: String, enabled: Boolean) {
+    val key = Keys.chatHeadsEnabled(vaultScopeForUid(uid))
+    dataStore.edit { it[key] = enabled }
+  }
+
+  fun observeChatHeadsShowName(uid: String?): Flow<Boolean> {
+    if (uid.isNullOrBlank()) return kotlinx.coroutines.flow.flowOf(false)
+    val key = Keys.chatHeadsShowName(vaultScopeForUid(uid))
+    return dataStore.data.map { prefs -> prefs[key] ?: false }
+  }
+
+  suspend fun isChatHeadsShowName(uid: String): Boolean {
+    val key = Keys.chatHeadsShowName(vaultScopeForUid(uid))
+    return dataStore.data.first()[key] ?: false
+  }
+
+  suspend fun setChatHeadsShowName(uid: String, showName: Boolean) {
+    val key = Keys.chatHeadsShowName(vaultScopeForUid(uid))
+    dataStore.edit { it[key] = showName }
+  }
+
+  suspend fun clearChatHeadPreferences(uid: String) {
+    val scope = vaultScopeForUid(uid)
+    dataStore.edit {
+      it.remove(Keys.chatHeadsEnabled(scope))
+      it.remove(Keys.chatHeadsShowName(scope))
+    }
   }
 
   private fun decodeStringList(raw: String?): List<String> {

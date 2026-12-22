@@ -161,6 +161,10 @@ fun MainShellScreen(
   onConfirmRestore: () -> Unit = {},
   onCancelRestore: () -> Unit = {},
   onDismissBackupStatus: () -> Unit = {},
+  chatHeadsEnabled: Boolean = false,
+  chatHeadsShowName: Boolean = false,
+  onSetChatHeadsEnabled: (Boolean) -> Unit = {},
+  onSetChatHeadsShowName: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
@@ -500,6 +504,26 @@ fun MainShellScreen(
                 onConfirmRestore = onConfirmRestore,
                 onCancelRestore = onCancelRestore,
                 onDismissBackupStatus = onDismissBackupStatus,
+                onRequestNotificationPermission = {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                      context,
+                      Manifest.permission.POST_NOTIFICATIONS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                  ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                  } else {
+                    val intent =
+                      Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                      }
+                    runCatching { context.startActivity(intent) }
+                  }
+                },
+                chatHeadsEnabled = chatHeadsEnabled,
+                chatHeadsShowName = chatHeadsShowName,
+                onSetChatHeadsEnabled = onSetChatHeadsEnabled,
+                onSetChatHeadsShowName = onSetChatHeadsShowName,
               )
             }
           }

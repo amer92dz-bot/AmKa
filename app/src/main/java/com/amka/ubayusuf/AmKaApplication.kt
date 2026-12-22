@@ -3,6 +3,10 @@ package com.amka.ubayusuf
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import com.amka.ubayusuf.chatheads.AndroidChatHeadServicePort
+import com.amka.ubayusuf.chatheads.ChatHeadBubble
+import com.amka.ubayusuf.chatheads.ChatHeadController
+import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
 import com.amka.ubayusuf.core.firebase.CredentialAuthHelper
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
@@ -20,7 +24,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-class AppContainer(application: Application) {
+class AppContainer(
+  application: Application,
+  private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
   private val _isAppForeground = MutableStateFlow(false)
   val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
 
@@ -29,6 +36,7 @@ class AppContainer(application: Application) {
   }
 
   val preferencesRepository = UserPreferencesRepository(application)
+  val chatHeadController = ChatHeadController(AndroidChatHeadServicePort(application))
   val vaultKeyManager = KeystoreVaultKeyManager(preferencesRepository)
   val databaseProvider = AmKaDatabaseProvider(application, vaultKeyManager)
   val signalIdentityManager = SignalIdentityManager()
@@ -61,6 +69,33 @@ class AppContainer(application: Application) {
       signalIdentityManager = signalIdentityManager,
       attachmentStorage = localAttachmentStorage,
       prefsRepo = preferencesRepository,
+      onBackgroundInboundMessage = { selfUid, peerUid, peerName ->
+        if (!_isAppForeground.value) {
+          applicationScope.launch {
+            runCatching {
+              val enabled = preferencesRepository.isChatHeadsEnabled(selfUid)
+              if (enabled && OverlayPermissionHelper.canDrawOverlays(application)) {
+                val showName = preferencesRepository.isChatHeadsShowName(selfUid)
+                val contact =
+                  preferencesRepository.getLocalContacts(selfUid).firstOrNull { it.uid == peerUid }
+                val resolvedName = contact?.fullName?.ifBlank { null } ?: peerName.ifBlank { null }
+                chatHeadController.showOrUpdateBubble(
+                  ChatHeadBubble(
+                    id = chatHeadController.resolveBubbleId(peerUid, isGeneric = false),
+                    peerUid = peerUid,
+                    displayName = if (showName) resolvedName else null,
+                    unreadCount = 0,
+                    photoUrl = contact?.photoUrl,
+                    isGeneric = false,
+                    showName = showName,
+                    updatedAtMs = System.currentTimeMillis(),
+                  )
+                )
+              }
+            }
+          }
+        }
+      },
     )
   val appUpdateRepository =
     com.amka.ubayusuf.data.update.AppUpdateRepository(
@@ -87,9 +122,10 @@ class AmKaApplication : Application() {
 
   override fun onCreate() {
     super.onCreate()
-    container = AppContainer(this)
+    container = AppContainer(this, applicationScope)
     container.firebaseSparkProvider.initializeDefaultInstances()
     InboundNotificationHelper.ensureMessageNotificationChannel(this)
+    InboundNotificationHelper.ensureChatHeadsNotificationChannel(this)
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         private var startedActivities = 0
