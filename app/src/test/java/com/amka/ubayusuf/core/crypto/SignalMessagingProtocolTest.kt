@@ -302,8 +302,18 @@ class SignalMessagingProtocolTest {
       val bobV2 = provisionUser(bobUid, bobProvider, manager, keyVersion = 2, otkCount = 2)
       val bobStoreV2 = SqlCipherSignalProtocolStore.openForUser(bobUid, bobProvider)!!
 
-      // Establishing a session with Bob's rotated identity silently auto-trusts and succeeds immediately.
+      // Direct saveIdentity with a rotated key deletes the stale session so containsSession becomes false.
+      val bobV2IdentityKey = org.signal.libsignal.protocol.IdentityKey(Base64.decode(bobV2.identityKeyPubB64, Base64.NO_WRAP))
+      val bobAddr = SignalProtocolAddress(bobUid, SqlCipherSignalProtocolStore.DEFAULT_SIGNAL_DEVICE_ID)
+      assertTrue(aliceStore.containsSession(bobAddr))
+      val saveChange = aliceStore.saveIdentity(bobAddr, bobV2IdentityKey)
+      assertEquals(org.signal.libsignal.protocol.state.IdentityKeyStore.IdentityChange.REPLACED_EXISTING, saveChange)
+      assertFalse("saveIdentity must delete the stale session on key change", aliceStore.containsSession(bobAddr))
+      assertFalse(aliceStore.getPeerIdentityRecord(bobUid)!!.identityChanged)
+
+      // Establishing a fresh session with Bob's rotated identity succeeds and Bob V2 decrypts it.
       engine.establishSession(aliceStore, toPeerMaterial(bobUid, bobV2, includeOtk = true))
+      assertTrue(aliceStore.containsSession(bobAddr))
       val outboundAfterRotation =
         engine.encryptEnvelope(
           aliceStore,
@@ -315,10 +325,29 @@ class SignalMessagingProtocolTest {
       assertEquals("After rotation", bobReceivedAfterRotation.envelope.text)
       assertFalse(aliceStore.getPeerIdentityRecord(bobUid)!!.identityChanged)
 
-      // Rotate Bob again (keyVersion = 3) and have Bob initiate to Alice: Alice decrypts silently with identityChanged = false.
+      // Rotate Bob again (keyVersion = 3), acceptPeerIdentityKey deletes old session, and send retries cleanly.
       bobProvider.closeAndWipe(bobUid)
       val bobV3 = provisionUser(bobUid, bobProvider, manager, keyVersion = 3, otkCount = 2)
       val bobStoreV3 = SqlCipherSignalProtocolStore.openForUser(bobUid, bobProvider)!!
+      val bobV3IdentityKey = org.signal.libsignal.protocol.IdentityKey(Base64.decode(bobV3.identityKeyPubB64, Base64.NO_WRAP))
+
+      aliceStore.acceptPeerIdentityKey(bobUid, bobV3IdentityKey, verified = false)
+      assertFalse("acceptPeerIdentityKey must delete the stale session", aliceStore.containsSession(bobAddr))
+      engine.establishSession(aliceStore, toPeerMaterial(bobUid, bobV3, includeOtk = true))
+      val retrySend =
+        engine.encryptEnvelope(
+          aliceStore,
+          bobUid,
+          WireMessageEnvelope(msgId = "k_rot_v3", senderUid = aliceUid, text = "After acceptPeerIdentityKey", sentAtMs = 3L, expiresInMs = 10_000L),
+        )
+      val bobV3Decrypted = engine.decryptEnvelope(bobStoreV3, aliceUid, retrySend.signalMsgType, retrySend.ciphertext)
+      assertEquals("After acceptPeerIdentityKey", bobV3Decrypted.envelope.text)
+
+      // Rotate Bob a fourth time (keyVersion = 4) and have Bob initiate to Alice:
+      // Alice decrypts silently and her immediate reply uses the fresh V4 session.
+      bobProvider.closeAndWipe(bobUid)
+      val bobV4 = provisionUser(bobUid, bobProvider, manager, keyVersion = 4, otkCount = 2)
+      val bobStoreV4 = SqlCipherSignalProtocolStore.openForUser(bobUid, bobProvider)!!
 
       val aliceMaterialV1 =
         PeerPreKeyMaterial(
@@ -343,19 +372,28 @@ class SignalMessagingProtocolTest {
           },
         )
 
-      engine.establishSession(bobStoreV3, aliceMaterialV1)
+      engine.establishSession(bobStoreV4, aliceMaterialV1)
       val c2 =
         engine.encryptEnvelope(
-          bobStoreV3,
+          bobStoreV4,
           aliceUid,
-          WireMessageEnvelope(msgId = "k2", senderUid = bobUid, text = "New phone", sentAtMs = 3L, expiresInMs = 10_000L, keyVersion = 3),
+          WireMessageEnvelope(msgId = "k2", senderUid = bobUid, text = "New phone", sentAtMs = 4L, expiresInMs = 10_000L, keyVersion = 4),
         )
       val d2 = engine.decryptEnvelope(aliceStore, bobUid, c2.signalMsgType, c2.ciphertext)
       assertEquals("New phone", d2.envelope.text)
       assertFalse("Decrypting PreKeySignalMessage from rotated identity must silently auto-trust", d2.identityChanged)
       assertFalse(aliceStore.getPeerIdentityRecord(bobUid)!!.identityChanged)
-      assertEquals(bobV3.identityKeyPubB64, aliceStore.getPeerIdentityRecord(bobUid)!!.identityKeyB64)
-      assertEquals(bobV2.identityKeyPubB64.isNotBlank(), true)
+      assertEquals(bobV4.identityKeyPubB64, aliceStore.getPeerIdentityRecord(bobUid)!!.identityKeyB64)
+      assertTrue("Alice must retain the newly established V4 session after decrypting PreKeySignalMessage", aliceStore.containsSession(bobAddr))
+
+      val aliceReply =
+        engine.encryptEnvelope(
+          aliceStore,
+          bobUid,
+          WireMessageEnvelope(msgId = "k3", senderUid = aliceUid, text = "Welcome back", sentAtMs = 5L, expiresInMs = 10_000L),
+        )
+      val bobV4Reply = engine.decryptEnvelope(bobStoreV4, aliceUid, aliceReply.signalMsgType, aliceReply.ciphertext)
+      assertEquals("Welcome back", bobV4Reply.envelope.text)
 
       // Dummy unused call just verifying ECKeyPair import/test isolation cleanly closes.
       ECKeyPair.generate()

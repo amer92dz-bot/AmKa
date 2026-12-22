@@ -190,7 +190,15 @@ class SqlCipherSignalProtocolStore private constructor(
         )
       peerIdentityMap[key] = entity
       lastReplacedPeerName = null
-      runBlocking(Dispatchers.IO) { db.signalPeerIdentityDao().upsertPeerIdentity(entity) }
+      if (changed) {
+        sessionMap.remove(key)
+      }
+      runBlocking(Dispatchers.IO) {
+        db.signalPeerIdentityDao().upsertPeerIdentity(entity)
+        if (changed) {
+          db.signalSessionDao().deleteSession(uid, address.name, address.deviceId)
+        }
+      }
 
       if (changed) IdentityKeyStore.IdentityChange.REPLACED_EXISTING
       else IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED

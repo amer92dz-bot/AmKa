@@ -96,8 +96,9 @@ class ChatRelayEndToEndTest {
           kyberPreKeySigB64 = bundle.kyberPreKeySigB64,
           keyVersion = bundle.keyVersion,
         )
-      val map = otks.getOrPut(uid) { mutableMapOf() }
+      val map = mutableMapOf<Int, String>()
       bundle.oneTimePreKeys.forEach { map[it.keyId] = it.publicKeyB64 }
+      otks[uid] = map
     }
 
     fun port(): ChatRelayRemotePort =
@@ -880,6 +881,71 @@ class ChatRelayEndToEndTest {
       } finally {
         storage.wipeUserMedia(aliceUid)
         storage.wipeUserMedia(bobUid)
+        tmpDir.deleteRecursively()
+      }
+    }
+
+  @Test
+  fun `send after peer reinstall deletes stale session and delivers to new identity`() =
+    runTest {
+      val context = ApplicationProvider.getApplicationContext<Context>()
+      val tmpDir = createTempDirectory("amka_reinstall_e2e").toFile()
+      val scope = TestScope(UnconfinedTestDispatcher(testScheduler))
+      val prefs =
+        UserPreferencesRepository(
+          PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tmpDir, "prefs.preferences_pb") })
+        )
+      val keyManager = KeystoreVaultKeyManager(prefs, InMemoryTestKeyWrapping())
+      val manager = SignalIdentityManager()
+      val sparkProvider = FirebaseSparkProvider(context)
+      val relay = AuditingRelayBackend()
+      val remotePort = relay.port()
+
+      val aliceUid = "alice_reinstall"
+      val bobUid = "bob_reinstall"
+      val aliceDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val bobDbProvider = AmKaDatabaseProvider(context, keyManager, FrameworkSQLiteOpenHelperFactory())
+
+      try {
+        val aliceBundle = provisionIdentity(aliceUid, "and_a_re", aliceDbProvider, manager)
+        val bobBundleV1 = provisionIdentity(bobUid, "and_b_re_1", bobDbProvider, manager)
+        relay.registerUserBundle(aliceUid, "and_a_re", aliceBundle)
+        relay.registerUserBundle(bobUid, "and_b_re_1", bobBundleV1)
+
+        val aliceRepo = ChatRelayRepository(sparkProvider, aliceDbProvider, manager, SignalMessagingEngine(), remotePort)
+        val bobRepo = ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort)
+
+        // First message establishes Alice <-> Bob V1 session and delivers cleanly.
+        val firstSend =
+          aliceRepo.sendEncryptedMessage(aliceUid, "and_a_re", bobUid, "Bob", "Before reinstall")
+        assertTrue(firstSend is AmKaResult.Success)
+        val firstItem = relay.pendingRelayItemsFor(bobUid).single()
+        bobRepo.processInboundRelayItem(bobUid, firstItem)
+        val convId = ConversationEntity.canonicalConversationId(aliceUid, bobUid)
+        assertEquals("Before reinstall", bobRepo.observeMessages(bobUid, convId).first().single().bodyText)
+
+        // Bob wipes device / reinstalls with a brand-new identity key bundle (V2).
+        bobDbProvider.closeAndWipe(bobUid)
+        val bobBundleV2 = provisionIdentity(bobUid, "and_b_re_2", bobDbProvider, manager)
+        relay.registerUserBundle(bobUid, "and_b_re_2", bobBundleV2)
+        val bobRepoV2 = ChatRelayRepository(sparkProvider, bobDbProvider, manager, SignalMessagingEngine(), remotePort)
+
+        // Alice sends immediately without tapping any Trust button.
+        val secondSend =
+          aliceRepo.sendEncryptedMessage(aliceUid, "and_a_re", bobUid, "Bob", "After reinstall")
+        assertTrue("Send after peer reinstall must succeed silently", secondSend is AmKaResult.Success)
+        val aliceMsgs = aliceRepo.observeMessages(aliceUid, convId).first()
+        assertTrue(aliceMsgs.all { it.deliveryStatus == MessageEntity.STATUS_SENT })
+
+        val secondItem = relay.pendingRelayItemsFor(bobUid).single()
+        bobRepoV2.processInboundRelayItem(bobUid, secondItem)
+        val bobV2Msgs = bobRepoV2.observeMessages(bobUid, convId).first()
+        assertEquals(1, bobV2Msgs.size)
+        assertEquals("After reinstall", bobV2Msgs.single().bodyText)
+
+        aliceDbProvider.closeAndWipe(aliceUid)
+        bobDbProvider.closeAndWipe(bobUid)
+      } finally {
         tmpDir.deleteRecursively()
       }
     }

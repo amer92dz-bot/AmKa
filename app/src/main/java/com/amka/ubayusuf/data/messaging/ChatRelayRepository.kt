@@ -66,6 +66,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.signal.libsignal.protocol.DuplicateMessageException
 import org.signal.libsignal.protocol.IdentityKey
+import org.signal.libsignal.protocol.SignalProtocolAddress
 import org.signal.libsignal.protocol.UntrustedIdentityException
 import org.signal.libsignal.protocol.state.PreKeyRecord
 
@@ -1187,6 +1188,37 @@ class ChatRelayRepository(
     peerUid: String,
     envelopeBuilder: (keyVersion: Int) -> WireMessageEnvelope,
   ): EncryptedWirePayload {
+    // Detect peer reinstall / backup restore before reusing an existing Signal session.
+    val localIdentityB64 =
+      cryptoMutex.withLock {
+        val store = getOrOpenStoreLocked(selfUid) ?: throw MissingLocalSignalIdentityException()
+        if (signalEngine.hasSession(store, peerUid)) {
+          store.getPeerIdentityRecord(peerUid)?.identityKeyB64
+        } else {
+          null
+        }
+      }
+    if (localIdentityB64 != null && remotePort.isAvailable) {
+      val remoteBundleDoc = remotePort.fetchPeerKeyBundle(peerUid)
+      val remoteIdentityB64 = remoteBundleDoc?.identityKeyPubB64?.takeIf { it.isNotBlank() }
+      if (remoteIdentityB64 != null && remoteIdentityB64 != localIdentityB64) {
+        val remoteIdentity =
+          runCatching { IdentityKey(Base64.decode(remoteIdentityB64, Base64.NO_WRAP)) }.getOrNull()
+        if (remoteIdentity != null) {
+          cryptoMutex.withLock {
+            val store = getOrOpenStoreLocked(selfUid) ?: throw MissingLocalSignalIdentityException()
+            store.saveIdentity(
+              SignalProtocolAddress(
+                peerUid,
+                SqlCipherSignalProtocolStore.DEFAULT_SIGNAL_DEVICE_ID,
+              ),
+              remoteIdentity,
+            )
+          }
+        }
+      }
+    }
+
     var fetchedMaterial: PeerPreKeyMaterial? = null
     var attempt = 0
     var retriedUntrusted = false
