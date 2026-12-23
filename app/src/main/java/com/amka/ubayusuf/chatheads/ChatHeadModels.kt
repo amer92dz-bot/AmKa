@@ -23,6 +23,7 @@ object ChatHeadConstants {
   const val MAX_VISIBLE_BUBBLES = 5
 
   const val ACTION_SHOW_OR_UPDATE = "com.amka.ubayusuf.chatheads.SHOW_OR_UPDATE"
+  const val ACTION_SHOW_BUBBLES = "com.amka.ubayusuf.chatheads.SHOW_BUBBLES"
   const val ACTION_DISMISS_BUBBLE = "com.amka.ubayusuf.chatheads.DISMISS_BUBBLE"
   const val ACTION_DISMISS_ALL = "com.amka.ubayusuf.chatheads.DISMISS_ALL"
   const val ACTION_SYNC = "com.amka.ubayusuf.chatheads.SYNC"
@@ -34,6 +35,13 @@ object ChatHeadConstants {
   const val EXTRA_PHOTO_URL = "com.amka.ubayusuf.extra.PHOTO_URL"
   const val EXTRA_IS_GENERIC = "com.amka.ubayusuf.extra.IS_GENERIC"
   const val EXTRA_SHOW_NAME = "com.amka.ubayusuf.extra.SHOW_NAME"
+}
+
+sealed interface ChatHeadStartResult {
+  data object Started : ChatHeadStartResult
+  data object MissingOverlayPermission : ChatHeadStartResult
+  data class ForegroundServiceBlocked(val reason: String) : ChatHeadStartResult
+  data class Failed(val reason: String) : ChatHeadStartResult
 }
 
 object OverlayPermissionHelper {
@@ -55,6 +63,6 @@ object OverlayPermissionHelper {
 
 interface ChatHeadServicePort {
   fun canDrawOverlays(): Boolean
-  fun ensureServiceRunning()
+  fun ensureServiceRunning(): ChatHeadStartResult
   fun stopService()
 }

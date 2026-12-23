@@ -4,9 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import com.amka.ubayusuf.chatheads.AndroidChatHeadServicePort
-import com.amka.ubayusuf.chatheads.ChatHeadBubble
 import com.amka.ubayusuf.chatheads.ChatHeadController
-import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
 import com.amka.ubayusuf.core.firebase.CredentialAuthHelper
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
@@ -15,6 +13,7 @@ import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
 import com.amka.ubayusuf.data.auth.AccountDeletionCoordinator
 import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
+import com.amka.ubayusuf.notifications.BackgroundInboundNotifier
 import com.amka.ubayusuf.notifications.InboundNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,7 +25,7 @@ import kotlinx.coroutines.launch
 
 class AppContainer(
   application: Application,
-  private val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+  val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
   private val _isAppForeground = MutableStateFlow(false)
   val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
@@ -37,6 +36,13 @@ class AppContainer(
 
   val preferencesRepository = UserPreferencesRepository(application)
   val chatHeadController = ChatHeadController(AndroidChatHeadServicePort(application))
+  val backgroundInboundNotifier =
+    BackgroundInboundNotifier(
+      context = application,
+      prefsRepo = preferencesRepository,
+      chatHeadController = chatHeadController,
+      isAppForeground = { _isAppForeground.value },
+    )
   val vaultKeyManager = KeystoreVaultKeyManager(preferencesRepository)
   val databaseProvider = AmKaDatabaseProvider(application, vaultKeyManager)
   val signalIdentityManager = SignalIdentityManager()
@@ -69,30 +75,16 @@ class AppContainer(
       signalIdentityManager = signalIdentityManager,
       attachmentStorage = localAttachmentStorage,
       prefsRepo = preferencesRepository,
-      onBackgroundInboundMessage = { selfUid, peerUid, peerName ->
+      onBackgroundInboundMessage = { selfUid, peerUid, peerName, messageId, isMessageRequest ->
         if (!_isAppForeground.value) {
           applicationScope.launch {
-            runCatching {
-              val enabled = preferencesRepository.isChatHeadsEnabled(selfUid)
-              if (enabled && OverlayPermissionHelper.canDrawOverlays(application)) {
-                val showName = preferencesRepository.isChatHeadsShowName(selfUid)
-                val contact =
-                  preferencesRepository.getLocalContacts(selfUid).firstOrNull { it.uid == peerUid }
-                val resolvedName = contact?.fullName?.ifBlank { null } ?: peerName.ifBlank { null }
-                chatHeadController.showOrUpdateBubble(
-                  ChatHeadBubble(
-                    id = chatHeadController.resolveBubbleId(peerUid, isGeneric = false),
-                    peerUid = peerUid,
-                    displayName = if (showName) resolvedName else null,
-                    unreadCount = 0,
-                    photoUrl = contact?.photoUrl,
-                    isGeneric = false,
-                    showName = showName,
-                    updatedAtMs = System.currentTimeMillis(),
-                  )
-                )
-              }
-            }
+            backgroundInboundNotifier.handleInboundMessage(
+              selfUid = selfUid,
+              peerUid = peerUid,
+              peerName = peerName,
+              messageId = messageId,
+              isMessageRequest = isMessageRequest,
+            )
           }
         }
       },
@@ -139,6 +131,7 @@ class AmKaApplication : Application() {
           if (++startedActivities == 1 && !wasChanging) {
             container.setAppForeground(true)
             InboundNotificationHelper.clearInboundNotifications(this@AmKaApplication)
+            container.chatHeadController.retryStartIfPending()
             applicationScope.launch {
               container.appUpdateRepository.cleanupLaunchedApkIfReturned()
             }

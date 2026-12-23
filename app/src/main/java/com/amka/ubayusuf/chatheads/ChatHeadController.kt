@@ -1,7 +1,10 @@
 package com.amka.ubayusuf.chatheads
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,13 +16,34 @@ class AndroidChatHeadServicePort(
 
   override fun canDrawOverlays(): Boolean = OverlayPermissionHelper.canDrawOverlays(context)
 
-  override fun ensureServiceRunning() {
+  override fun ensureServiceRunning(): ChatHeadStartResult {
+    if (!canDrawOverlays()) {
+      Log.w(TAG, "Overlay permission missing; cannot start ChatHeadService")
+      return ChatHeadStartResult.MissingOverlayPermission
+    }
     val intent =
       Intent(context, ChatHeadService::class.java).apply {
         action = ChatHeadConstants.ACTION_SYNC
       }
-    runCatching {
+    return try {
       ContextCompat.startForegroundService(context, intent)
+      ChatHeadStartResult.Started
+    } catch (e: Exception) {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        e is ForegroundServiceStartNotAllowedException
+      ) {
+        val reason = e.message ?: "ForegroundServiceStartNotAllowedException"
+        Log.w(TAG, "Background FGS start blocked by Android 12+: $reason")
+        ChatHeadStartResult.ForegroundServiceBlocked(reason)
+      } else if (e is SecurityException) {
+        val reason = e.message ?: "SecurityException"
+        Log.w(TAG, "SecurityException starting ChatHeadService: $reason")
+        ChatHeadStartResult.ForegroundServiceBlocked(reason)
+      } else {
+        val reason = e.message ?: e::class.java.simpleName
+        Log.w(TAG, "Failed to start ChatHeadService: $reason", e)
+        ChatHeadStartResult.Failed(reason)
+      }
     }
   }
 
@@ -28,9 +52,15 @@ class AndroidChatHeadServicePort(
       Intent(context, ChatHeadService::class.java).apply {
         action = ChatHeadConstants.ACTION_DISMISS_ALL
       }
-    runCatching {
+    try {
       context.stopService(intent)
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to stop ChatHeadService: ${e.message}")
     }
+  }
+
+  companion object {
+    private const val TAG = "AmKaChatHeads"
   }
 }
 
@@ -42,10 +72,21 @@ class ChatHeadController(
   private val _bubbles = MutableStateFlow<List<ChatHeadBubble>>(emptyList())
   val bubbles: StateFlow<List<ChatHeadBubble>> = _bubbles.asStateFlow()
 
+  private val _lastStartResult = MutableStateFlow<ChatHeadStartResult?>(null)
+  val lastStartResult: StateFlow<ChatHeadStartResult?> = _lastStartResult.asStateFlow()
+
+  @Volatile private var pendingServiceRetry = false
+
   fun showOrUpdateBubble(bubble: ChatHeadBubble): Boolean {
+    return showOrUpdateBubbleWithResult(bubble) is ChatHeadStartResult.Started
+  }
+
+  fun showOrUpdateBubbleWithResult(bubble: ChatHeadBubble): ChatHeadStartResult {
     if (!servicePort.canDrawOverlays()) {
       clearAllAndStop()
-      return false
+      val res = ChatHeadStartResult.MissingOverlayPermission
+      _lastStartResult.value = res
+      return res
     }
 
     val updated =
@@ -69,10 +110,56 @@ class ChatHeadController(
         current.take(maxVisibleBubbles).also { _bubbles.value = it }
       }
 
-    if (updated.isNotEmpty()) {
-      servicePort.ensureServiceRunning()
+    if (updated.isEmpty()) {
+      return ChatHeadStartResult.Failed("No bubbles to display")
     }
-    return true
+
+    val startResult = servicePort.ensureServiceRunning()
+    _lastStartResult.value = startResult
+    pendingServiceRetry =
+      startResult is ChatHeadStartResult.ForegroundServiceBlocked ||
+        startResult is ChatHeadStartResult.Failed
+    return startResult
+  }
+
+  fun retryStartService(fallbackBubble: ChatHeadBubble? = null): ChatHeadStartResult {
+    if (!servicePort.canDrawOverlays()) {
+      clearAllAndStop()
+      val res = ChatHeadStartResult.MissingOverlayPermission
+      _lastStartResult.value = res
+      return res
+    }
+    val current = synchronized(lock) { _bubbles.value }
+    if (current.isEmpty()) {
+      return if (fallbackBubble != null) {
+        showOrUpdateBubbleWithResult(fallbackBubble)
+      } else {
+        ChatHeadStartResult.Failed("No bubbles queued")
+      }
+    }
+    val result = servicePort.ensureServiceRunning()
+    _lastStartResult.value = result
+    pendingServiceRetry =
+      result is ChatHeadStartResult.ForegroundServiceBlocked ||
+        result is ChatHeadStartResult.Failed
+    return result
+  }
+
+  fun retryStartIfPending(): ChatHeadStartResult? {
+    if (!pendingServiceRetry) return null
+    val current = synchronized(lock) { _bubbles.value }
+    if (current.isEmpty()) {
+      pendingServiceRetry = false
+      return null
+    }
+    return retryStartService()
+  }
+
+  internal fun reportServiceStartFailure(result: ChatHeadStartResult) {
+    _lastStartResult.value = result
+    pendingServiceRetry =
+      result is ChatHeadStartResult.ForegroundServiceBlocked ||
+        result is ChatHeadStartResult.Failed
   }
 
   fun dismissBubble(bubbleId: String) {
@@ -81,9 +168,14 @@ class ChatHeadController(
         _bubbles.value.filterNot { it.id == bubbleId }.also { _bubbles.value = it }
       }
     if (remaining.isEmpty()) {
+      pendingServiceRetry = false
       servicePort.stopService()
     } else if (servicePort.canDrawOverlays()) {
-      servicePort.ensureServiceRunning()
+      val result = servicePort.ensureServiceRunning()
+      _lastStartResult.value = result
+      pendingServiceRetry =
+        result is ChatHeadStartResult.ForegroundServiceBlocked ||
+          result is ChatHeadStartResult.Failed
     } else {
       clearAllAndStop()
     }
@@ -98,9 +190,14 @@ class ChatHeadController(
         }
       }
     if (remaining.isEmpty()) {
+      pendingServiceRetry = false
       servicePort.stopService()
     } else if (servicePort.canDrawOverlays()) {
-      servicePort.ensureServiceRunning()
+      val result = servicePort.ensureServiceRunning()
+      _lastStartResult.value = result
+      pendingServiceRetry =
+        result is ChatHeadStartResult.ForegroundServiceBlocked ||
+          result is ChatHeadStartResult.Failed
     } else {
       clearAllAndStop()
     }
@@ -110,6 +207,7 @@ class ChatHeadController(
     synchronized(lock) {
       _bubbles.value = emptyList()
     }
+    pendingServiceRetry = false
     servicePort.stopService()
   }
 

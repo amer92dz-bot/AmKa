@@ -754,7 +754,9 @@ class ChatRelayRepository(
   private val remotePort: ChatRelayRemotePort = FirestoreChatRelayRemotePort(sparkProvider),
   private val attachmentStorage: LocalAttachmentStorage? = null,
   private val prefsRepo: UserPreferencesRepository? = null,
-  private val onBackgroundInboundMessage: ((selfUid: String, peerUid: String, peerName: String) -> Unit)? = null,
+  private val onBackgroundInboundMessage: (
+    (selfUid: String, peerUid: String, peerName: String, messageId: String, isMessageRequest: Boolean) -> Unit
+  )? = null,
 ) {
   private val cryptoMutex = Mutex()
   private val listenerRegsLock = Any()
@@ -2238,7 +2240,13 @@ class ChatRelayRepository(
     }
     if (wasInserted) {
       runCatching {
-        onBackgroundInboundMessage?.invoke(selfUid, pending.senderUid, resolvedPeerName)
+        onBackgroundInboundMessage?.invoke(
+          selfUid,
+          pending.senderUid,
+          resolvedPeerName,
+          messageId,
+          resolvedRequestStatus == ConversationEntity.REQUEST_INCOMING_PENDING,
+        )
       }
     }
     runCatching {

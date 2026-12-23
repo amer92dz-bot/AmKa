@@ -342,16 +342,202 @@ class ChatHeadsFeatureTest {
     assertEquals(true, toggledChatHeads)
   }
 
+  @Test
+  fun `inbound message in background posts immediate notification with Show bubble action and survives FGS block`() =
+    runBlocking {
+      Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+      Shadows.shadowOf(notificationManager).setNotificationsEnabled(true)
+
+      prefsRepo.setChatHeadsEnabled("uid_self", true)
+      prefsRepo.setChatHeadsShowName("uid_self", false)
+      prefsRepo.upsertLocalContact(
+        "uid_self",
+        LocalContact(uid = "uid_alice", username = "alice", firstName = "Alice", lastName = "Smith"),
+      )
+
+      val fakePort =
+        FakeChatHeadServicePort(
+          overlayGranted = true,
+          nextResult = ChatHeadStartResult.ForegroundServiceBlocked("background start denied"),
+        )
+      val controller = ChatHeadController(fakePort)
+      val notifier =
+        com.amka.ubayusuf.notifications.BackgroundInboundNotifier(
+          context = app,
+          prefsRepo = prefsRepo,
+          chatHeadController = controller,
+          isAppForeground = { false },
+          overlayPermissionChecker = { true },
+        )
+
+      val outcome =
+        notifier.handleInboundMessage(
+          selfUid = "uid_self",
+          peerUid = "uid_alice",
+          peerName = "Alice Smith",
+          messageId = "msg_bg_1",
+          isMessageRequest = false,
+        )
+
+      assertTrue(outcome.notificationPosted)
+      assertTrue(outcome.chatHeadResult is ChatHeadStartResult.ForegroundServiceBlocked)
+      assertTrue(controller.lastStartResult.value is ChatHeadStartResult.ForegroundServiceBlocked)
+      // Bubble stays queued so tapping "Show bubble" or opening app shows it
+      assertEquals(1, controller.bubbles.value.size)
+      assertEquals("uid_alice", controller.bubbles.value.single().id)
+      // Relay ID recorded so WorkManager won't duplicate-notify
+      assertTrue("msg_bg_1" in prefsRepo.getNotifiedRelayIds("uid_self"))
+
+      // Normal NotificationCompat notification posted with "Show bubble" action and no plaintext
+      val posted = Shadows.shadowOf(notificationManager).allNotifications
+      assertEquals(1, posted.size)
+      val notif = posted.single()
+      val actions = notif.actions.orEmpty()
+      assertTrue(actions.any { it.title?.toString() == app.getString(R.string.chat_heads_action_show_bubble) })
+      val body = notif.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+      assertFalse(body.contains("Alice"))
+      assertEquals(app.getString(R.string.notif_new_message_body), body)
+
+      // Returning to foreground retries pending blocked bubble successfully
+      fakePort.nextResult = ChatHeadStartResult.Started
+      val retryRes = controller.retryStartIfPending()
+      assertTrue(retryRes is ChatHeadStartResult.Started)
+      assertEquals(2, fakePort.startCount)
+      // Subsequent foreground check is a no-op
+      assertNull(controller.retryStartIfPending())
+    }
+
+  @Test
+  fun `background notifier skips notification when app is in foreground`() = runBlocking {
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    Shadows.shadowOf(notificationManager).setNotificationsEnabled(true)
+
+    val fakePort = FakeChatHeadServicePort(overlayGranted = true)
+    val controller = ChatHeadController(fakePort)
+    val notifier =
+      com.amka.ubayusuf.notifications.BackgroundInboundNotifier(
+        context = app,
+        prefsRepo = prefsRepo,
+        chatHeadController = controller,
+        isAppForeground = { true },
+        overlayPermissionChecker = { true },
+      )
+
+    val outcome =
+      notifier.handleInboundMessage(
+        selfUid = "uid_self",
+        peerUid = "uid_alice",
+        peerName = "Alice",
+        messageId = "msg_fg_1",
+        isMessageRequest = false,
+      )
+
+    assertFalse(outcome.notificationPosted)
+    assertNull(outcome.chatHeadResult)
+    assertEquals(0, Shadows.shadowOf(notificationManager).allNotifications.size)
+    assertEquals(0, fakePort.startCount)
+  }
+
+  @Test
+  fun `worker skips notification when permission denied or app is foreground`() = runBlocking {
+    // 1. Permission denied
+    Shadows.shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    Shadows.shadowOf(notificationManager).setNotificationsEnabled(false)
+    val port =
+      object : RelayInboxNotificationPort {
+        override suspend fun fetchReadyMessageMeta(uid: String, limit: Int) =
+          listOf(RelayNotificationMeta("m_perm", sentAtMs = 1_700_000_010_000L, senderUid = "uid_friend"))
+      }
+    val deniedRunner =
+      InboundRelayNotificationRunner(
+        context = app,
+        isAppForeground = { false },
+        currentUidProvider = { "uid_self" },
+        inboxPort = port,
+        prefsRepo = prefsRepo,
+        overlayPermissionChecker = { false },
+      )
+    assertEquals(ListenableWorker.Result.success(), deniedRunner.execute())
+    assertEquals(0, Shadows.shadowOf(notificationManager).allNotifications.size)
+    assertFalse("m_perm" in prefsRepo.getNotifiedRelayIds("uid_self"))
+
+    // 2. App in foreground
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    Shadows.shadowOf(notificationManager).setNotificationsEnabled(true)
+    val fgRunner =
+      InboundRelayNotificationRunner(
+        context = app,
+        isAppForeground = { true },
+        currentUidProvider = { "uid_self" },
+        inboxPort = port,
+        prefsRepo = prefsRepo,
+        overlayPermissionChecker = { false },
+      )
+    assertEquals(ListenableWorker.Result.success(), fgRunner.execute())
+    assertEquals(0, Shadows.shadowOf(notificationManager).allNotifications.size)
+  }
+
+  @Test
+  fun `settings tab shows test notification button and FGS blocked warning note`() {
+    Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    Shadows.shadowOf(notificationManager).setNotificationsEnabled(true)
+
+    composeRule.setContent {
+      AmKaTheme(themeMode = ThemeMode.LIGHT, isArabic = false) {
+        SettingsTab(
+          profile =
+            UserProfileDoc(
+              uid = "uid_alice",
+              firstName = "Alice",
+              lastName = "Test",
+              username = "alice",
+              status = "approved",
+            ),
+          isAdmin = false,
+          activeDeviceId = "dev_1",
+          keyVersion = 1L,
+          themeMode = ThemeMode.LIGHT,
+          language = AppLanguage.ENGLISH,
+          isBusy = false,
+          onSelectTheme = {},
+          onSelectLanguage = {},
+          onUpdatePrivacy = { _, _ -> },
+          onSignOut = {},
+          onDeleteAccount = {},
+          chatHeadsEnabled = true,
+          chatHeadStartResult = ChatHeadStartResult.ForegroundServiceBlocked("blocked"),
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("settings_notifications_test_button")
+      .performScrollTo()
+      .assertIsDisplayed()
+      .performClick()
+
+    composeRule.onNodeWithTag("settings_notifications_test_status")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    composeRule.onNodeWithTag("settings_chat_heads_fgs_blocked_note")
+      .performScrollTo()
+      .assertIsDisplayed()
+
+    assertEquals(1, Shadows.shadowOf(notificationManager).allNotifications.size)
+  }
+
   private class FakeChatHeadServicePort(
     var overlayGranted: Boolean,
+    var nextResult: ChatHeadStartResult = ChatHeadStartResult.Started,
   ) : ChatHeadServicePort {
     var startCount = 0
     var stopCount = 0
 
     override fun canDrawOverlays(): Boolean = overlayGranted
 
-    override fun ensureServiceRunning() {
+    override fun ensureServiceRunning(): ChatHeadStartResult {
       startCount++
+      return nextResult
     }
 
     override fun stopService() {

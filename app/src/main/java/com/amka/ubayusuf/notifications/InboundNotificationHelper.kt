@@ -9,15 +9,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.amka.ubayusuf.MainActivity
 import com.amka.ubayusuf.R
+import com.amka.ubayusuf.chatheads.ChatHeadActionReceiver
+import com.amka.ubayusuf.chatheads.ChatHeadConstants
 
 object InboundNotificationHelper {
+  private const val TAG = "AmKaNotifications"
   const val CHANNEL_ID_MESSAGES = "messages"
   const val NOTIFICATION_ID_INBOUND = 4101
+  const val NOTIFICATION_ID_TEST = 4103
   const val WORK_TAG_INBOUND = "amka_inbound_notifications"
   const val KEY_EXPECTED_UID = "expected_uid"
   const val MAX_INBOX_QUERY_LIMIT = 20
@@ -41,7 +46,7 @@ object InboundNotificationHelper {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
     val channel =
       NotificationChannel(
-        com.amka.ubayusuf.chatheads.ChatHeadConstants.CHANNEL_ID_CHAT_HEADS,
+        ChatHeadConstants.CHANNEL_ID_CHAT_HEADS,
         context.getString(R.string.notif_channel_chat_heads_name),
         NotificationManager.IMPORTANCE_LOW,
       ).apply {
@@ -60,10 +65,22 @@ object InboundNotificationHelper {
     }
   }
 
+  fun isMessageChannelEnabled(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return true
+    val channel = manager.getNotificationChannel(CHANNEL_ID_MESSAGES) ?: return true
+    return channel.importance != NotificationManager.IMPORTANCE_NONE
+  }
+
   fun canPostNotifications(context: Context): Boolean {
-    if (!hasPostNotificationsPermission(context)) return false
-    return runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
-      .getOrDefault(false)
+    if (!hasPostNotificationsPermission(context)) {
+      return false
+    }
+    val appEnabled =
+      runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+        .getOrDefault(false)
+    if (!appEnabled) return false
+    return isMessageChannelEnabled(context)
   }
 
   @SuppressLint("MissingPermission")
@@ -71,19 +88,40 @@ object InboundNotificationHelper {
     context: Context,
     unseenCount: Int,
     requestCount: Int = 0,
+    includeShowBubbleAction: Boolean = false,
+    bubblePeerUid: String? = null,
+    bubbleIsGeneric: Boolean = bubblePeerUid.isNullOrBlank(),
+    notificationId: Int = NOTIFICATION_ID_INBOUND,
   ): Boolean {
     if (unseenCount <= 0) return false
     ensureMessageNotificationChannel(context)
-    if (!canPostNotifications(context)) return false
+    if (!hasPostNotificationsPermission(context)) {
+      Log.w(TAG, "Skipping notification: POST_NOTIFICATIONS permission denied")
+      return false
+    }
+    val appEnabled =
+      runCatching { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+        .getOrDefault(false)
+    if (!appEnabled) {
+      Log.w(TAG, "Skipping notification: app notifications disabled in system settings")
+      return false
+    }
+    if (!isMessageChannelEnabled(context)) {
+      Log.w(TAG, "Skipping notification: '$CHANNEL_ID_MESSAGES' channel importance is NONE")
+      return false
+    }
 
     val launchIntent =
       Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        if (!bubblePeerUid.isNullOrBlank()) {
+          putExtra(ChatHeadConstants.EXTRA_OPEN_PEER_UID, bubblePeerUid)
+        }
       }
     val pendingIntent =
       PendingIntent.getActivity(
         context,
-        NOTIFICATION_ID_INBOUND,
+        notificationId,
         launchIntent,
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
       )
@@ -102,7 +140,7 @@ object InboundNotificationHelper {
           context.getString(R.string.notif_new_messages_body, unseenCount)
       }
 
-    val notification =
+    val builder =
       NotificationCompat.Builder(context, CHANNEL_ID_MESSAGES)
         .setSmallIcon(R.drawable.ic_stat_message)
         .setContentTitle(title)
@@ -112,12 +150,51 @@ object InboundNotificationHelper {
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
-        .build()
 
-    return runCatching {
-      NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_INBOUND, notification)
+    if (includeShowBubbleAction) {
+      val showBubbleIntent =
+        Intent(context, ChatHeadActionReceiver::class.java).apply {
+          action = ChatHeadConstants.ACTION_SHOW_BUBBLES
+          if (!bubblePeerUid.isNullOrBlank()) {
+            putExtra(ChatHeadConstants.EXTRA_OPEN_PEER_UID, bubblePeerUid)
+          }
+          putExtra(ChatHeadConstants.EXTRA_IS_GENERIC, bubbleIsGeneric)
+        }
+      val showBubblePendingIntent =
+        PendingIntent.getBroadcast(
+          context,
+          notificationId + 10,
+          showBubbleIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+      builder.addAction(
+        0,
+        context.getString(R.string.chat_heads_action_show_bubble),
+        showBubblePendingIntent,
+      )
+    }
+
+    return try {
+      NotificationManagerCompat.from(context).notify(notificationId, builder.build())
       true
-    }.getOrDefault(false)
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to post notification id=$notificationId: ${e.message}", e)
+      false
+    }
+  }
+
+  fun postTestNotification(
+    context: Context,
+    includeShowBubbleAction: Boolean = false,
+  ): Boolean {
+    return postGenericInboundNotification(
+      context = context,
+      unseenCount = 1,
+      requestCount = 0,
+      includeShowBubbleAction = includeShowBubbleAction,
+      bubbleIsGeneric = true,
+      notificationId = NOTIFICATION_ID_TEST,
+    )
   }
 
   fun clearInboundNotifications(context: Context) {

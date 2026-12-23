@@ -314,4 +314,9 @@
     <string name="settings_chat_heads_perm_denied">Display over other apps: Not allowed</string>
     <string name="settings_chat_heads_grant_btn">Grant overlay permission</string>
     <string name="settings_chat_heads_privacy_note">To protect end-to-end encryption, chat heads never display decrypted message content.</string>
+    <string name="chat_heads_action_show_bubble">Show bubble</string>
+    <string name="settings_notifications_test_btn">Send test notification</string>
+    <string name="settings_notifications_test_sent">Test notification sent</string>
+    <string name="settings_notifications_test_failed">Notification blocked — check permission and channel settings</string>
+    <string name="settings_chat_heads_fgs_blocked">Android blocked opening a bubble in the background. Tap &quot;Show bubble&quot; on a notification to open it.</string>
 </resources>

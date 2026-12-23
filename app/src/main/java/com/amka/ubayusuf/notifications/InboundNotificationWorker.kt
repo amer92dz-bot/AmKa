@@ -151,7 +151,24 @@ class InboundRelayNotificationRunner(
 
     val chatHeadsEnabled = runCatching { chatHeadEnabledChecker(signedInUid) }.getOrDefault(false)
     val hasOverlayPermission = runCatching { overlayPermissionChecker() }.getOrDefault(false)
-    if (chatHeadsEnabled && hasOverlayPermission) {
+    val canShowBubbles = chatHeadsEnabled && hasOverlayPermission
+    val singleSenderUid = filteredUnseen.map { it.senderUid }.distinct().singleOrNull()
+    val singleKnownContact = singleSenderUid?.takeIf { it.isNotBlank() }?.let { contactsByUid[it] }
+
+    val posted =
+      InboundNotificationHelper.postGenericInboundNotification(
+        context = context,
+        unseenCount = filteredUnseen.size,
+        requestCount = requestCount,
+        includeShowBubbleAction = canShowBubbles,
+        bubblePeerUid = singleKnownContact?.uid,
+        bubbleIsGeneric = singleKnownContact == null,
+      )
+    if (posted) {
+      prefsRepo.recordNotifiedRelayIds(signedInUid, unseen.map { it.messageId })
+    }
+
+    if (canShowBubbles) {
       val showName = runCatching { chatHeadShowNameChecker(signedInUid) }.getOrDefault(false)
       val groupedBySender = filteredUnseen.groupBy { it.senderUid }
       groupedBySender.forEach { (senderUid, items) ->
@@ -175,16 +192,6 @@ class InboundRelayNotificationRunner(
           )
         runCatching { onTriggerChatHead(bubble) }
       }
-    }
-
-    val posted =
-      InboundNotificationHelper.postGenericInboundNotification(
-        context = context,
-        unseenCount = filteredUnseen.size,
-        requestCount = requestCount,
-      )
-    if (posted) {
-      prefsRepo.recordNotifiedRelayIds(signedInUid, unseen.map { it.messageId })
     }
 
     return ListenableWorker.Result.success()

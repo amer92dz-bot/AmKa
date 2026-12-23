@@ -314,4 +314,9 @@
     <string name="settings_chat_heads_perm_denied">الظهور فوق التطبيقات الأخرى: غير مسموح</string>
     <string name="settings_chat_heads_grant_btn">منح إذن الظهور فوق التطبيقات</string>
     <string name="settings_chat_heads_privacy_note">لحماية التشفير التام بين الطرفين، لا تعرض فقاعات الدردشة محتوى الرسائل أبداً.</string>
+    <string name="chat_heads_action_show_bubble">إظهار الفقاعة</string>
+    <string name="settings_notifications_test_btn">إرسال إشعار تجريبي</string>
+    <string name="settings_notifications_test_sent">تم إرسال الإشعار التجريبي</string>
+    <string name="settings_notifications_test_failed">الإشعار محظور — تحقّق من الإذن وإعدادات القناة</string>
+    <string name="settings_chat_heads_fgs_blocked">منع أندرويد فتح الفقاعة في الخلفية. اضغط على &quot;إظهار الفقاعة&quot; في الإشعار لفتحها.</string>
 </resources>

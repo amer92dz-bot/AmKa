@@ -100,6 +100,7 @@ fun SettingsTab(
   chatHeadsShowName: Boolean = false,
   onSetChatHeadsEnabled: (Boolean) -> Unit = {},
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
+  chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -113,6 +114,7 @@ fun SettingsTab(
   var canDrawOverlays by remember {
     mutableStateOf(OverlayPermissionHelper.canDrawOverlays(context))
   }
+  var testNotificationStatusRes by remember { mutableStateOf<Int?>(null) }
 
   DisposableEffect(lifecycleOwner, context) {
     val observer = LifecycleEventObserver { _, event ->
@@ -384,6 +386,37 @@ fun SettingsTab(
               Text(stringResource(R.string.settings_notifications_enable_btn))
             }
           }
+          OutlinedButton(
+            onClick = {
+              val posted =
+                InboundNotificationHelper.postTestNotification(
+                  context = context,
+                  includeShowBubbleAction = chatHeadsEnabled && OverlayPermissionHelper.canDrawOverlays(context),
+                )
+              testNotificationStatusRes =
+                if (posted) R.string.settings_notifications_test_sent
+                else R.string.settings_notifications_test_failed
+            },
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("settings_notifications_test_button"),
+          ) {
+            Text(stringResource(R.string.settings_notifications_test_btn))
+          }
+          testNotificationStatusRes?.let { statusRes ->
+            Text(
+              text = stringResource(statusRes),
+              style = MaterialTheme.typography.bodySmall,
+              color =
+                if (statusRes == R.string.settings_notifications_test_sent) {
+                  MaterialTheme.colorScheme.primary
+                } else {
+                  MaterialTheme.colorScheme.error
+                },
+              modifier = Modifier.testTag("settings_notifications_test_status"),
+            )
+          }
         }
       }
 
@@ -494,6 +527,15 @@ fun SettingsTab(
             ) {
               Text(stringResource(R.string.settings_chat_heads_grant_btn))
             }
+          }
+
+          if (chatHeadStartResult is com.amka.ubayusuf.chatheads.ChatHeadStartResult.ForegroundServiceBlocked) {
+            Text(
+              text = stringResource(R.string.settings_chat_heads_fgs_blocked),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.error,
+              modifier = Modifier.testTag("settings_chat_heads_fgs_blocked_note"),
+            )
           }
 
           Text(

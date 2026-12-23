@@ -1,11 +1,13 @@
 package com.amka.ubayusuf.chatheads
 
 import android.annotation.SuppressLint
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.util.Log
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -102,7 +104,10 @@ class ChatHeadService : Service() {
       return START_NOT_STICKY
     }
 
-    startForegroundSafely(currentBubbles.size)
+    if (!startForegroundSafely(currentBubbles.size)) {
+      shutdownGracefully()
+      return START_NOT_STICKY
+    }
     syncBubblesOnMain(currentBubbles)
     return START_NOT_STICKY
   }
@@ -119,23 +124,40 @@ class ChatHeadService : Service() {
     super.onDestroy()
   }
 
-  private fun startForegroundSafely(bubbleCount: Int) {
+  private fun startForegroundSafely(bubbleCount: Int): Boolean {
+    val controller = (application as? AmKaApplication)?.container?.chatHeadController
     val notification = buildForegroundNotification(bubbleCount)
-    val started =
-      runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-          startForeground(
-            ChatHeadConstants.NOTIFICATION_ID_CHAT_HEADS,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-          )
-        } else {
-          startForeground(ChatHeadConstants.NOTIFICATION_ID_CHAT_HEADS, notification)
-        }
-        true
-      }.getOrDefault(false)
-    if (started) {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        startForeground(
+          ChatHeadConstants.NOTIFICATION_ID_CHAT_HEADS,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
+      } else {
+        startForeground(ChatHeadConstants.NOTIFICATION_ID_CHAT_HEADS, notification)
+      }
       isForegroundStarted = true
+      true
+    } catch (e: Exception) {
+      val result =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+          e is ForegroundServiceStartNotAllowedException
+        ) {
+          val reason = e.message ?: "ForegroundServiceStartNotAllowedException"
+          Log.w(TAG, "ChatHeadService startForeground blocked by OS: $reason")
+          ChatHeadStartResult.ForegroundServiceBlocked(reason)
+        } else if (e is SecurityException) {
+          val reason = e.message ?: "SecurityException"
+          Log.w(TAG, "ChatHeadService startForeground SecurityException: $reason")
+          ChatHeadStartResult.ForegroundServiceBlocked(reason)
+        } else {
+          val reason = e.message ?: e::class.java.simpleName
+          Log.w(TAG, "ChatHeadService startForeground failed: $reason", e)
+          ChatHeadStartResult.Failed(reason)
+        }
+      controller?.reportServiceStartFailure(result)
+      false
     }
   }
 
@@ -613,6 +635,7 @@ class ChatHeadService : Service() {
     ).roundToInt()
 
   companion object {
+    private const val TAG = "AmKaChatHeadService"
     private const val ID_AVATAR = 10001
     private const val ID_BADGE = 10002
     private const val ID_LABEL = 10003

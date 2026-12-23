@@ -48,6 +48,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Arrays
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -156,6 +157,7 @@ class AppViewModel(
   private val onCancelBackgroundNotifications: () -> Unit = {},
   private val onDismissChatHeadForPeer: (String) -> Unit = {},
   private val onStopAndClearChatHeads: () -> Unit = {},
+  private val backgroundSyncScope: CoroutineScope? = null,
 ) : ViewModel() {
 
   private val feedback = MutableStateFlow(FeedbackState())
@@ -187,7 +189,7 @@ class AppViewModel(
   private val gateFlow: StateFlow<AccountGateState> =
     authRepo
       .observeGateState()
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountGateState.Loading)
+      .stateIn(viewModelScope, SharingStarted.Lazily, AccountGateState.Loading)
 
   init {
     viewModelScope.launch {
@@ -213,10 +215,11 @@ class AppViewModel(
 
     viewModelScope.launch {
       gateFlow
-        .map { (it as? AccountGateState.Approved)?.profile?.uid }
-        .distinctUntilChanged()
-        .collect { approvedUid ->
+        .collect { gate ->
+          if (gate is AccountGateState.Loading) return@collect
+          val approvedUid = (gate as? AccountGateState.Approved)?.profile?.uid
           if (approvedUid == null) {
+            chatRepo.stopSync()
             onCancelBackgroundNotifications()
             onStopAndClearChatHeads()
             autoUpdateCheckedUid = null
@@ -225,6 +228,7 @@ class AppViewModel(
             showUpdateDialogFlow.value = false
             updateInstallStateFlow.value = AppUpdateInstallState.Idle
           } else {
+            chatRepo.startSyncForUser(approvedUid, backgroundSyncScope ?: viewModelScope)
             onScheduleBackgroundNotifications(approvedUid)
             if (autoUpdateCheckedUid != approvedUid) {
               autoUpdateCheckedUid = approvedUid
@@ -290,7 +294,7 @@ class AppViewModel(
           authRepo.ensureLocalVaultOpenForUser(uid)
         }
       }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+      .stateIn(viewModelScope, SharingStarted.Lazily, false)
 
   private val conversationsFlow =
     combine(gateFlow, vaultReadyFlow) { gate, vaultReady ->
@@ -328,7 +332,7 @@ class AppViewModel(
         contactLookupStateFlow.value = ContactLookupUiState.Idle
         flowOf(emptyList())
       } else {
-        chatRepo.startSyncForUser(uid, viewModelScope)
+        chatRepo.startSyncForUser(uid, backgroundSyncScope ?: viewModelScope)
         val peerUids =
           (contacts.map { it.uid } +
             convs
@@ -480,7 +484,7 @@ class AppViewModel(
           chatHeadsShowName = chatHeads.second,
         )
       }
-      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppUiState())
+      .stateIn(viewModelScope, SharingStarted.Lazily, AppUiState())
 
   init {
     viewModelScope.launch {
@@ -1745,6 +1749,7 @@ class AppViewModel(
       onCancelBackgroundNotifications: () -> Unit = {},
       onDismissChatHeadForPeer: (String) -> Unit = {},
       onStopAndClearChatHeads: () -> Unit = {},
+      backgroundSyncScope: CoroutineScope? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -1761,6 +1766,7 @@ class AppViewModel(
             onCancelBackgroundNotifications = onCancelBackgroundNotifications,
             onDismissChatHeadForPeer = onDismissChatHeadForPeer,
             onStopAndClearChatHeads = onStopAndClearChatHeads,
+            backgroundSyncScope = backgroundSyncScope,
           ) as T
         }
       }

@@ -87,9 +87,11 @@ class MainActivity : ComponentActivity() {
               },
               onDismissChatHeadForPeer = container.chatHeadController::dismissForPeer,
               onStopAndClearChatHeads = container.chatHeadController::clearAllAndStop,
+              backgroundSyncScope = container.applicationScope,
             )
         )
       val uiState by appViewModel.uiState.collectAsStateWithLifecycle()
+      val chatHeadStartResult by container.chatHeadController.lastStartResult.collectAsStateWithLifecycle()
       val bubbleTarget by pendingChatHeadTarget.collectAsStateWithLifecycle()
 
       LaunchedEffect(bubbleTarget) {
@@ -177,6 +179,7 @@ class MainActivity : ComponentActivity() {
               onDismissBackupStatus = appViewModel::dismissBackupStatus,
               onSetChatHeadsEnabled = appViewModel::setChatHeadsEnabled,
               onSetChatHeadsShowName = appViewModel::setChatHeadsShowName,
+              chatHeadStartResult = chatHeadStartResult,
             )
           }
         }
@@ -244,6 +247,7 @@ fun AmKaRootContent(
   onDismissBackupStatus: () -> Unit = {},
   onSetChatHeadsEnabled: (Boolean) -> Unit = {},
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
+  chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -359,6 +363,7 @@ fun AmKaRootContent(
             chatHeadsShowName = uiState.chatHeadsShowName,
             onSetChatHeadsEnabled = onSetChatHeadsEnabled,
             onSetChatHeadsShowName = onSetChatHeadsShowName,
+            chatHeadStartResult = chatHeadStartResult,
           )
         }
       }
