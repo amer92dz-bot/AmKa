@@ -347,4 +347,15 @@
     <string name="chat_overlay_drag_desc">Drag to move chat window</string>
     <string name="chat_overlay_input_hint">Message</string>
     <string name="chat_overlay_family_member">Family member</string>
+    <string name="chat_open_in_floating_window">Open in floating window</string>
+    <string name="chat_overlay_permission_required">Allow \"Display over other apps\" in Settings to open floating chat windows.</string>
+
+    <!-- Message Edit & Delete -->
+    <string name="chat_action_edit">Edit</string>
+    <string name="chat_action_delete_for_me">Delete for me</string>
+    <string name="chat_action_delete_for_both">Delete for both</string>
+    <string name="chat_message_edited">edited</string>
+    <string name="chat_message_deleted">This message was deleted</string>
+    <string name="chat_edit_dialog_title">Edit message</string>
+    <string name="chat_edit_dialog_save">Save</string>
 </resources>

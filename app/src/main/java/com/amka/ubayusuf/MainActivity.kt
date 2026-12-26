@@ -223,6 +223,25 @@ class MainActivity : ComponentActivity() {
               onSetChatHeadsShowName = appViewModel::setChatHeadsShowName,
               chatHeadStartResult = chatHeadStartResult,
               onSetKeepConnectedEnabled = appViewModel::setKeepConnectedEnabled,
+              onEditMessage = appViewModel::editMessage,
+              onDeleteForMe = appViewModel::deleteMessageForMe,
+              onDeleteForBoth = appViewModel::deleteMessageForBoth,
+              onOpenInFloatingWindow = { peerUid, peerName, photoUrl ->
+                if (!com.amka.ubayusuf.chatheads.OverlayPermissionHelper.canDrawOverlays(this@MainActivity)) {
+                  appViewModel.showErrorMessage(getString(R.string.chat_overlay_permission_required))
+                } else {
+                  val bubble =
+                    com.amka.ubayusuf.chatheads.ChatHeadBubble(
+                      id = container.chatHeadController.resolveBubbleId(peerUid, isGeneric = false),
+                      peerUid = peerUid,
+                      displayName = peerName,
+                      photoUrl = photoUrl,
+                      unreadCount = 1,
+                      showName = uiState.chatHeadsShowName,
+                    )
+                  container.chatHeadController.openOverlay(bubble)
+                }
+              },
             )
           }
         }
@@ -292,6 +311,10 @@ fun AmKaRootContent(
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
   chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
   onSetKeepConnectedEnabled: (Boolean) -> Unit = {},
+  onEditMessage: (String, String) -> Unit = { _, _ -> },
+  onDeleteForMe: (String) -> Unit = {},
+  onDeleteForBoth: (String) -> Unit = {},
+  onOpenInFloatingWindow: ((String, String, String?) -> Unit)? = null,
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -343,6 +366,13 @@ fun AmKaRootContent(
             onAcceptRequest = { onAcceptMessageRequest(activeConv.peerUid) },
             onDeclineRequest = { onDeclineMessageRequest(activeConv.peerUid) },
             onBlockRequest = { onBlockMessageRequest(activeConv.peerUid) },
+            onEditMessage = onEditMessage,
+            onDeleteForMe = onDeleteForMe,
+            onDeleteForBoth = onDeleteForBoth,
+            onOpenInFloatingWindow =
+              onOpenInFloatingWindow?.let { callback ->
+                { callback(activeConv.peerUid, activeConv.peerName, peerProfile?.photoUrl) }
+              },
           )
         } else {
           MainShellScreen(

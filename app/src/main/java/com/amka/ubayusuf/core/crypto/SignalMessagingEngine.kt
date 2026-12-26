@@ -35,10 +35,15 @@ data class WireMessageEnvelope(
   val keyVersion: Int = 1,
   val attachment: WireAttachmentMetadata? = null,
   val kind: String = KIND_CHAT,
+  val targetMsgId: String? = null,
+  val deleteScope: String? = null,
 ) {
   companion object {
     const val KIND_CHAT = "chat"
     const val KIND_CONTACT_ACCEPT = "contact_accept"
+    const val KIND_EDIT_MESSAGE = "edit_message"
+    const val KIND_DELETE_MESSAGE = "delete_message"
+    const val DELETE_SCOPE_BOTH = "both"
   }
 }
 

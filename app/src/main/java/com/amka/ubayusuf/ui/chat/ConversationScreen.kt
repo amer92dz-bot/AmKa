@@ -8,8 +8,10 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,15 +46,20 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.DoneAll
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Timer
@@ -72,6 +79,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -97,6 +105,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,6 +117,7 @@ import com.amka.ubayusuf.R
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
+import com.amka.ubayusuf.data.messaging.MessageActionPolicy
 import com.amka.ubayusuf.data.messaging.SafetyNumberInfo
 import com.amka.ubayusuf.ui.components.AmKaAvatar
 import com.amka.ubayusuf.ui.theme.AmKaAlertDialog
@@ -163,6 +173,10 @@ fun ConversationScreen(
   onAcceptRequest: () -> Unit = {},
   onDeclineRequest: () -> Unit = {},
   onBlockRequest: () -> Unit = {},
+  onEditMessage: (String, String) -> Unit = { _, _ -> },
+  onDeleteForMe: (String) -> Unit = {},
+  onDeleteForBoth: (String) -> Unit = {},
+  onOpenInFloatingWindow: (() -> Unit)? = null,
 ) {
   BackHandler(onBack = onBack)
 
@@ -179,6 +193,7 @@ fun ConversationScreen(
   var showSafetyDialog by remember { mutableStateOf(false) }
   var showBlockConfirmDialog by remember { mutableStateOf(false) }
   var fullscreenImageMessage by remember { mutableStateOf<MessageEntity?>(null) }
+  var editingMessage by remember { mutableStateOf<MessageEntity?>(null) }
   val listState = rememberLazyListState()
   val snackbarHostState = remember { SnackbarHostState() }
   val windowScope = rememberAmKaWindowScope()
@@ -442,6 +457,28 @@ fun ConversationScreen(
                     },
                     modifier = Modifier.testTag("menu_disappearing_messages"),
                   )
+                  if (onOpenInFloatingWindow != null) {
+                    DropdownMenuItem(
+                      leadingIcon = {
+                        Icon(
+                          imageVector = Icons.Rounded.PictureInPictureAlt,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                        )
+                      },
+                      text = {
+                        Text(
+                          text = stringResource(R.string.chat_open_in_floating_window),
+                          style = MaterialTheme.typography.bodyMedium,
+                        )
+                      },
+                      onClick = {
+                        showOverflowMenu = false
+                        onOpenInFloatingWindow()
+                      },
+                      modifier = Modifier.testTag("menu_open_floating_window"),
+                    )
+                  }
                 }
               }
             }
@@ -599,8 +636,13 @@ fun ConversationScreen(
             MessageBubble(
               message = msg,
               isMine = isMine,
+              selfUid = selfUid,
+              isIncomingRequest = isIncomingRequest,
               onPreviewImage = { fullscreenImageMessage = msg },
               onOpenDocument = onOpenDocument,
+              onEditRequest = { editingMessage = msg },
+              onDeleteForMe = { onDeleteForMe(msg.messageId) },
+              onDeleteForBoth = { onDeleteForBoth(msg.messageId) },
             )
           }
         }
@@ -878,6 +920,17 @@ fun ConversationScreen(
     )
   }
 
+  editingMessage?.let { msgToEdit ->
+    EditMessageDialog(
+      initialText = msgToEdit.bodyText,
+      onDismiss = { editingMessage = null },
+      onSave = { updatedText ->
+        editingMessage = null
+        onEditMessage(msgToEdit.messageId, updatedText)
+      },
+    )
+  }
+
   if (showExpiryDialog) {
     val options =
       listOf(
@@ -1140,26 +1193,54 @@ private fun ComposerAttachmentPreviewCard(
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageBubble(
   message: MessageEntity,
   isMine: Boolean,
   onPreviewImage: () -> Unit = {},
   onOpenDocument: (String, String?) -> Unit = { _, _ -> },
+  selfUid: String = if (isMine) message.senderUid else "",
+  isIncomingRequest: Boolean = false,
+  onEditRequest: (() -> Unit)? = null,
+  onDeleteForMe: (() -> Unit)? = null,
+  onDeleteForBoth: (() -> Unit)? = null,
+  onLongPressOverride: ((MessageEntity) -> Unit)? = null,
 ) {
   val timeText =
     remember(message.sentAtMs) {
       DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAtMs))
     }
 
+  val isDeleted = message.isDeleted != 0
+  val capabilities =
+    remember(message, selfUid, isIncomingRequest) {
+      MessageActionPolicy.evaluate(
+        message = message,
+        selfUid = selfUid,
+        isIncomingRequest = isIncomingRequest,
+      )
+    }
+  val hasMenuCallbacks =
+    (capabilities.canEdit && onEditRequest != null) ||
+      (capabilities.canDeleteForMe && onDeleteForMe != null) ||
+      (capabilities.canDeleteForBoth && onDeleteForBoth != null)
+  var showActionMenu by remember { mutableStateOf(false) }
+
   val containerColor =
-    if (isMine) MaterialTheme.colorScheme.primaryContainer
-    else MaterialTheme.colorScheme.surface
+    when {
+      isDeleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+      isMine -> MaterialTheme.colorScheme.primaryContainer
+      else -> MaterialTheme.colorScheme.surface
+    }
   val contentColor =
-    if (isMine) MaterialTheme.colorScheme.onPrimaryContainer
-    else MaterialTheme.colorScheme.onSurface
+    when {
+      isDeleted -> MaterialTheme.colorScheme.onSurfaceVariant
+      isMine -> MaterialTheme.colorScheme.onPrimaryContainer
+      else -> MaterialTheme.colorScheme.onSurface
+    }
   val bubbleBorder =
-    if (isMine) null
+    if (isMine && !isDeleted) null
     else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
   val bubbleShape =
     RoundedCornerShape(
@@ -1169,162 +1250,349 @@ internal fun MessageBubble(
       bottomStart = if (isMine) 20.dp else 6.dp,
     )
 
-  val hasAttachment = !message.mediaType.isNullOrBlank()
+  val hasAttachment = !isDeleted && !message.mediaType.isNullOrBlank()
   val isImage = message.mediaType?.startsWith("image/", ignoreCase = true) == true
   val mediaFile = remember(message.localMediaPath) { message.localMediaPath?.let(::File) }
+  val canLongPress =
+    !isDeleted &&
+      capabilities.hasAnyAction &&
+      (onLongPressOverride != null || hasMenuCallbacks)
 
   Box(
     modifier = Modifier.fillMaxWidth().testTag("message_bubble_${message.messageId}"),
     contentAlignment = if (isMine) Alignment.CenterEnd else Alignment.CenterStart,
   ) {
-    Surface(
-      color = containerColor,
-      contentColor = contentColor,
-      tonalElevation = if (isMine) 0.dp else 2.dp,
-      shadowElevation = 1.dp,
-      border = bubbleBorder,
-      shape = bubbleShape,
-      modifier = Modifier.widthIn(min = 96.dp, max = 310.dp),
-    ) {
-      Column(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        if (hasAttachment && isImage) {
-          if (mediaFile != null && mediaFile.exists()) {
-            AsyncImage(
-              model = mediaFile,
-              contentDescription = stringResource(R.string.chat_attachment_photo_label),
-              contentScale = ContentScale.Crop,
-              modifier =
-                Modifier.fillMaxWidth()
-                  .heightIn(min = 120.dp, max = 240.dp)
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable(onClick = onPreviewImage)
-                  .testTag("message_image_${message.messageId}"),
-            )
-          } else {
-            Surface(
-              color = contentColor.copy(alpha = 0.08f),
-              shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                Icon(imageVector = Icons.Rounded.Image, contentDescription = null)
-                Text(
-                  text = stringResource(R.string.chat_attachment_photo_label),
-                  style = MaterialTheme.typography.bodyMedium,
+    Box {
+      Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = if (isMine || isDeleted) 0.dp else 2.dp,
+        shadowElevation = if (isDeleted) 0.dp else 1.dp,
+        border = bubbleBorder,
+        shape = bubbleShape,
+        modifier =
+          Modifier.widthIn(min = 96.dp, max = 310.dp)
+            .clip(bubbleShape)
+            .then(
+              if (canLongPress) {
+                Modifier.combinedClickable(
+                  onClick = {},
+                  onLongClick = {
+                    if (onLongPressOverride != null) {
+                      onLongPressOverride(message)
+                    } else {
+                      showActionMenu = true
+                    }
+                  },
                 )
+              } else {
+                Modifier
+              }
+            ),
+      ) {
+        Column(
+          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (isDeleted) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              modifier = Modifier.testTag("message_deleted_${message.messageId}"),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Block,
+                contentDescription = null,
+                tint = contentColor.copy(alpha = 0.72f),
+                modifier = Modifier.size(15.dp),
+              )
+              Text(
+                text = stringResource(R.string.chat_message_deleted),
+                style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                color = contentColor.copy(alpha = 0.85f),
+              )
+            }
+          } else {
+            if (hasAttachment && isImage) {
+              if (mediaFile != null && mediaFile.exists()) {
+                AsyncImage(
+                  model = mediaFile,
+                  contentDescription = stringResource(R.string.chat_attachment_photo_label),
+                  contentScale = ContentScale.Crop,
+                  modifier =
+                    Modifier.fillMaxWidth()
+                      .heightIn(min = 120.dp, max = 240.dp)
+                      .clip(RoundedCornerShape(14.dp))
+                      .combinedClickable(
+                        onClick = onPreviewImage,
+                        onLongClick =
+                          if (canLongPress) {
+                            {
+                              if (onLongPressOverride != null) onLongPressOverride(message)
+                              else showActionMenu = true
+                            }
+                          } else {
+                            null
+                          },
+                      )
+                      .testTag("message_image_${message.messageId}"),
+                )
+              } else {
+                Surface(
+                  color = contentColor.copy(alpha = 0.08f),
+                  shape = RoundedCornerShape(12.dp),
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  ) {
+                    Icon(imageVector = Icons.Rounded.Image, contentDescription = null)
+                    Text(
+                      text = stringResource(R.string.chat_attachment_photo_label),
+                      style = MaterialTheme.typography.bodyMedium,
+                    )
+                  }
+                }
+              }
+            } else if (hasAttachment) {
+              val fileName = mediaFile?.name ?: stringResource(R.string.chat_attach_document)
+              val fileSize =
+                mediaFile?.takeIf { it.exists() }?.length()?.let(LocalAttachmentStorage::formatFileSize)
+              Surface(
+                color = contentColor.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(12.dp),
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                      enabled = !message.localMediaPath.isNullOrBlank(),
+                      onClick = {
+                        message.localMediaPath?.let { path -> onOpenDocument(path, message.mediaType) }
+                      },
+                      onLongClick =
+                        if (canLongPress) {
+                          {
+                            if (onLongPressOverride != null) onLongPressOverride(message)
+                            else showActionMenu = true
+                          }
+                        } else {
+                          null
+                        },
+                    )
+                    .testTag("message_document_${message.messageId}"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                  Box(
+                    modifier =
+                      Modifier.size(40.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Description,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.primary,
+                    )
+                  }
+                  Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                      text = fileName,
+                      style = MaterialTheme.typography.titleSmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                      text =
+                        listOfNotNull(fileSize, stringResource(R.string.chat_attachment_open_hint))
+                          .joinToString(" • "),
+                      style = MaterialTheme.typography.labelSmall,
+                      color = contentColor.copy(alpha = 0.72f),
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = stringResource(R.string.chat_attachment_open_hint),
+                    tint = contentColor.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
               }
             }
+
+            if (message.bodyText.isNotBlank()) {
+              Text(
+                text = message.bodyText,
+                style = MaterialTheme.typography.bodyLarge,
+              )
+            }
           }
-        } else if (hasAttachment) {
-          val fileName = mediaFile?.name ?: stringResource(R.string.chat_attach_document)
-          val fileSize =
-            mediaFile?.takeIf { it.exists() }?.length()?.let(LocalAttachmentStorage::formatFileSize)
-          Surface(
-            color = contentColor.copy(alpha = 0.08f),
-            shape = RoundedCornerShape(12.dp),
-            modifier =
-              Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = !message.localMediaPath.isNullOrBlank()) {
-                  message.localMediaPath?.let { path -> onOpenDocument(path, message.mediaType) }
-                }
-                .testTag("message_document_${message.messageId}"),
+
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+            modifier = Modifier.align(Alignment.End),
           ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-              Box(
-                modifier =
-                  Modifier.size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Description,
-                  contentDescription = null,
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              }
-              Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                  text = fileName,
-                  style = MaterialTheme.typography.titleSmall,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text =
-                    listOfNotNull(fileSize, stringResource(R.string.chat_attachment_open_hint))
-                      .joinToString(" • "),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = contentColor.copy(alpha = 0.72f),
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
+            if (!isDeleted && message.editedAtMs != null) {
+              Text(
+                text = stringResource(R.string.chat_message_edited),
+                style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                color = contentColor.copy(alpha = 0.68f),
+                modifier = Modifier.testTag("message_edited_${message.messageId}"),
+              )
+              Spacer(Modifier.width(4.dp))
+            }
+            Text(
+              text = timeText,
+              style = MaterialTheme.typography.labelSmall,
+              color = contentColor.copy(alpha = 0.72f),
+            )
+            if (isMine && !isDeleted) {
+              Spacer(Modifier.width(4.dp))
+              val statusIcon =
+                when (message.deliveryStatus) {
+                  MessageEntity.STATUS_SENDING -> Icons.Rounded.Schedule
+                  MessageEntity.STATUS_DELIVERED,
+                  MessageEntity.STATUS_READ -> Icons.Rounded.DoneAll
+                  MessageEntity.STATUS_FAILED -> Icons.Rounded.ErrorOutline
+                  else -> Icons.Rounded.Done
+                }
+              val statusTint =
+                when (message.deliveryStatus) {
+                  MessageEntity.STATUS_READ -> MaterialTheme.colorScheme.primary
+                  MessageEntity.STATUS_FAILED -> MaterialTheme.colorScheme.error
+                  else -> contentColor.copy(alpha = 0.72f)
+                }
               Icon(
-                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                contentDescription = stringResource(R.string.chat_attachment_open_hint),
-                tint = contentColor.copy(alpha = 0.7f),
-                modifier = Modifier.size(18.dp),
+                imageVector = statusIcon,
+                contentDescription = message.deliveryStatus,
+                tint = statusTint,
+                modifier = Modifier.size(15.dp),
               )
             }
           }
         }
+      }
 
-        if (message.bodyText.isNotBlank()) {
-          Text(
-            text = message.bodyText,
-            style = MaterialTheme.typography.bodyLarge,
-          )
-        }
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.End,
-          modifier = Modifier.align(Alignment.End),
+      if (onLongPressOverride == null) {
+        DropdownMenu(
+          expanded = showActionMenu && canLongPress,
+          onDismissRequest = { showActionMenu = false },
+          modifier = Modifier.testTag("message_action_menu_${message.messageId}"),
         ) {
-          Text(
-            text = timeText,
-            style = MaterialTheme.typography.labelSmall,
-            color = contentColor.copy(alpha = 0.72f),
-          )
-          if (isMine) {
-            Spacer(Modifier.width(4.dp))
-            val statusIcon =
-              when (message.deliveryStatus) {
-                MessageEntity.STATUS_SENDING -> Icons.Rounded.Schedule
-                MessageEntity.STATUS_DELIVERED,
-                MessageEntity.STATUS_READ -> Icons.Rounded.DoneAll
-                MessageEntity.STATUS_FAILED -> Icons.Rounded.ErrorOutline
-                else -> Icons.Rounded.Done
-              }
-            val statusTint =
-              when (message.deliveryStatus) {
-                MessageEntity.STATUS_READ -> MaterialTheme.colorScheme.primary
-                MessageEntity.STATUS_FAILED -> MaterialTheme.colorScheme.error
-                else -> contentColor.copy(alpha = 0.72f)
-              }
-            Icon(
-              imageVector = statusIcon,
-              contentDescription = message.deliveryStatus,
-              tint = statusTint,
-              modifier = Modifier.size(15.dp),
+          if (capabilities.canEdit && onEditRequest != null) {
+            DropdownMenuItem(
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Rounded.Edit,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                )
+              },
+              text = { Text(stringResource(R.string.chat_action_edit)) },
+              onClick = {
+                showActionMenu = false
+                onEditRequest()
+              },
+              modifier = Modifier.testTag("action_edit_${message.messageId}"),
+            )
+          }
+          if (capabilities.canDeleteForMe && onDeleteForMe != null) {
+            DropdownMenuItem(
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Rounded.Delete,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              },
+              text = { Text(stringResource(R.string.chat_action_delete_for_me)) },
+              onClick = {
+                showActionMenu = false
+                onDeleteForMe()
+              },
+              modifier = Modifier.testTag("action_delete_for_me_${message.messageId}"),
+            )
+          }
+          if (capabilities.canDeleteForBoth && onDeleteForBoth != null) {
+            DropdownMenuItem(
+              leadingIcon = {
+                Icon(
+                  imageVector = Icons.Rounded.DeleteForever,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.error,
+                )
+              },
+              text = {
+                Text(
+                  text = stringResource(R.string.chat_action_delete_for_both),
+                  color = MaterialTheme.colorScheme.error,
+                )
+              },
+              onClick = {
+                showActionMenu = false
+                onDeleteForBoth()
+              },
+              modifier = Modifier.testTag("action_delete_for_both_${message.messageId}"),
             )
           }
         }
       }
     }
   }
+}
+
+@Composable
+internal fun EditMessageDialog(
+  initialText: String,
+  onDismiss: () -> Unit,
+  onSave: (String) -> Unit,
+) {
+  var text by remember(initialText) { mutableStateOf(initialText) }
+  AmKaAlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(stringResource(R.string.chat_edit_dialog_title)) },
+    text = {
+      Column(modifier = Modifier.width(268.dp)) {
+        OutlinedTextField(
+          value = text,
+          onValueChange = { text = it },
+          maxLines = 5,
+          modifier = Modifier.fillMaxWidth().testTag("edit_message_input"),
+        )
+      }
+    },
+    confirmButton = {
+      TextButton(
+        onClick = {
+          val trimmed = text.trim()
+          if (trimmed.isNotEmpty()) {
+            onSave(trimmed)
+          }
+        },
+        enabled = text.isNotBlank(),
+        modifier = Modifier.heightIn(min = 48.dp).testTag("edit_message_save_button"),
+      ) {
+        Text(stringResource(R.string.chat_edit_dialog_save))
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = onDismiss,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("edit_message_cancel_button"),
+      ) {
+        Text(stringResource(R.string.common_cancel))
+      }
+    },
+  )
 }
 
 @Composable

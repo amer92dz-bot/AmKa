@@ -42,6 +42,7 @@ data class ChatOverlayUiState(
   val isOutgoingPending: Boolean = false,
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
+  val draft: String = "",
 )
 
 /**
@@ -62,10 +63,12 @@ class ChatOverlayCoordinator(
   private val isOverlayVisible: StateFlow<Boolean>,
   private val scope: CoroutineScope,
   private val onRequestActionClosed: () -> Unit = {},
+  private val onDraftSessionChanged: (String, String) -> Unit = { _, _ -> },
 ) {
   private val _uiState = MutableStateFlow(ChatOverlayUiState())
   val uiState: StateFlow<ChatOverlayUiState> = _uiState.asStateFlow()
 
+  private val draftsByPeer = MutableStateFlow<Map<String, String>>(emptyMap())
   private val fetchedPeerProfile = MutableStateFlow<UserProfileDoc?>(null)
   private var lastFetchedPeerUid: String? = null
   private var observeJob: Job? = null
@@ -181,6 +184,7 @@ class ChatOverlayCoordinator(
                   isOutgoingPending = isOutgoingPending,
                   isBusy = _uiState.value.isBusy,
                   errorMessage = _uiState.value.errorMessage,
+                  draft = draftsByPeer.value[overlay.peerUid] ?: overlay.draft,
                 )
               }
             }
@@ -205,6 +209,11 @@ class ChatOverlayCoordinator(
     if (current.peerUid.isBlank() || current.isIncomingRequest) return
 
     clearTypingIndicator()
+    if (current.peerUid.isNotBlank()) {
+      draftsByPeer.update { it + (current.peerUid to "") }
+      _uiState.update { if (it.peerUid == current.peerUid) it.copy(draft = "") else it }
+      onDraftSessionChanged(current.peerUid, "")
+    }
     scope.launch {
       _uiState.update { it.copy(isBusy = true, errorMessage = null) }
       try {
@@ -231,9 +240,90 @@ class ChatOverlayCoordinator(
     }
   }
 
-  fun onDraftChanged(text: String) {
+  fun editMessage(messageId: String, newText: String) {
     val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val trimmed = newText.trim()
+    if (trimmed.isEmpty()) return
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val result =
+          chatRepo.editMessage(
+            selfUid = selfUid,
+            selfDeviceId = selfDeviceIdProvider(),
+            messageId = messageId,
+            newText = trimmed,
+          )
+        if (result is AmKaResult.Error) {
+          _uiState.update {
+            it.copy(errorMessage = result.message.ifBlank { "Unable to edit message." })
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to edit message.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun deleteMessageForMe(messageId: String) {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val result = chatRepo.deleteMessageForMe(selfUid = selfUid, messageId = messageId)
+        if (result is AmKaResult.Error) {
+          _uiState.update {
+            it.copy(errorMessage = result.message.ifBlank { "Unable to delete message." })
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to delete message.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun deleteMessageForBoth(messageId: String) {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val result =
+          chatRepo.deleteMessageForBoth(
+            selfUid = selfUid,
+            selfDeviceId = selfDeviceIdProvider(),
+            messageId = messageId,
+          )
+        if (result is AmKaResult.Error) {
+          _uiState.update {
+            it.copy(errorMessage = result.message.ifBlank { "Unable to delete message." })
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to delete message.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun onDraftChanged(text: String) {
     val current = _uiState.value
+    if (current.peerUid.isNotBlank()) {
+      draftsByPeer.update { it + (current.peerUid to text) }
+      _uiState.update { if (it.peerUid == current.peerUid) it.copy(draft = text) else it }
+      onDraftSessionChanged(current.peerUid, text)
+    }
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
     if (current.peerUid.isBlank() || current.conversationId.isBlank() || current.isIncomingRequest) {
       return
     }

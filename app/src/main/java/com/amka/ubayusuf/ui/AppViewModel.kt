@@ -1106,6 +1106,43 @@ class AppViewModel(
     }
   }
 
+  fun editMessage(messageId: String, newText: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    runAction {
+      chatRepo.editMessage(
+        selfUid = approved.profile.uid,
+        selfDeviceId = approved.activeDeviceId,
+        messageId = messageId,
+        newText = newText,
+      )
+    }
+  }
+
+  fun deleteMessageForMe(messageId: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    runAction {
+      chatRepo.deleteMessageForMe(
+        selfUid = approved.profile.uid,
+        messageId = messageId,
+      )
+    }
+  }
+
+  fun deleteMessageForBoth(messageId: String) {
+    val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
+    runAction {
+      chatRepo.deleteMessageForBoth(
+        selfUid = approved.profile.uid,
+        selfDeviceId = approved.activeDeviceId,
+        messageId = messageId,
+      )
+    }
+  }
+
+  fun showErrorMessage(message: String) {
+    feedback.value = feedback.value.copy(errorMessage = message)
+  }
+
   fun selectConversationExpiry(expiryMs: Long) {
     val approved = uiState.value.gateState as? AccountGateState.Approved ?: return
     val target = activeTarget.value ?: return

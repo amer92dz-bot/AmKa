@@ -75,6 +75,8 @@ data class MessageEntity(
   val expiresAtMs: Long,
   val isRead: Boolean = false,
   val signalMsgType: Int = 2,
+  val editedAtMs: Long? = null,
+  @ColumnInfo(defaultValue = "0") val isDeleted: Int = 0,
 ) {
   companion object {
     const val STATUS_SENDING = "sending"
@@ -82,6 +84,7 @@ data class MessageEntity(
     const val STATUS_DELIVERED = "delivered"
     const val STATUS_READ = "read"
     const val STATUS_FAILED = "failed"
+    const val DELETED_PREVIEW_SENTINEL = "__amka_msg_deleted__"
   }
 }
 

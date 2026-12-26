@@ -133,6 +133,21 @@ interface MessageDao {
   )
   suspend fun getMediaPathsForConversation(conversationId: String): List<String>
 
+  @Query("UPDATE messages SET bodyText = :newBodyText, editedAtMs = :editedAtMs WHERE messageId = :messageId")
+  suspend fun updateMessageEdited(
+    messageId: String,
+    newBodyText: String,
+    editedAtMs: Long,
+  ): Int
+
+  @Query(
+    "UPDATE messages SET isDeleted = 1, bodyText = '', mediaType = NULL, localMediaPath = NULL WHERE messageId = :messageId"
+  )
+  suspend fun markMessageDeleted(messageId: String): Int
+
+  @Query("DELETE FROM messages WHERE messageId = :messageId")
+  suspend fun deleteById(messageId: String): Int
+
   @Query("DELETE FROM messages WHERE conversationId = :conversationId")
   suspend fun deleteByConversationId(conversationId: String): Int
 

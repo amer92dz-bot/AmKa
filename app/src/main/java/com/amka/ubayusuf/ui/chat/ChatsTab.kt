@@ -908,8 +908,11 @@ private fun ConversationRow(
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          val isDeletedPreview =
+            conversation.lastMessagePreview == com.amka.ubayusuf.data.local.MessageEntity.DELETED_PREVIEW_SENTINEL
           val previewText =
             when {
+              isDeletedPreview -> stringResource(R.string.chat_message_deleted)
               conversation.lastMessagePreview.isNotBlank() -> conversation.lastMessagePreview
               conversation.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING ->
                 stringResource(R.string.chats_request_sent_badge)
@@ -1081,8 +1084,14 @@ private fun MessageRequestRow(
           )
         }
         if (conversation.lastMessagePreview.isNotBlank()) {
+          val requestPreview =
+            if (conversation.lastMessagePreview == com.amka.ubayusuf.data.local.MessageEntity.DELETED_PREVIEW_SENTINEL) {
+              stringResource(R.string.chat_message_deleted)
+            } else {
+              conversation.lastMessagePreview
+            }
           Text(
-            text = conversation.lastMessagePreview,
+            text = requestPreview,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

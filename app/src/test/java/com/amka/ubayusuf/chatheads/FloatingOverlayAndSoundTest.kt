@@ -5,12 +5,17 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.util.Base64
+import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
@@ -709,6 +714,116 @@ class FloatingOverlayAndSoundTest {
     val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
     val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
     assertTrue("Expected LTR avatar left of close button: avatar=$avatarBounds close=$closeBounds", avatarBounds.left < closeBounds.left)
+  }
+
+  @Test
+  fun `multi-session overlays preserve bubble and draft when switching peers and enforce 5-session cap`() {
+    val port = FakeServicePort(canDraw = true)
+    val controller = ChatHeadController(port)
+
+    val alice = ChatHeadBubble(id = "alice", peerUid = "alice", displayName = "Alice")
+    val bob = ChatHeadBubble(id = "bob", peerUid = "bob", displayName = "Bob")
+
+    assertTrue(controller.openOverlay(alice))
+    controller.updateSessionDraft("alice", "Draft for Alice")
+    assertEquals("alice", controller.activeOverlay.value?.peerUid)
+    assertEquals("Draft for Alice", controller.activeOverlay.value?.draft)
+
+    // Opening Bob minimizes Alice back to her bubble, keeps Alice's session & draft, and hides Bob's bubble
+    assertTrue(controller.openOverlay(bob))
+    assertEquals("bob", controller.activeOverlay.value?.peerUid)
+    assertEquals("", controller.activeOverlay.value?.draft)
+    assertEquals(listOf("alice"), controller.bubbles.value.map { it.id })
+    assertEquals("Draft for Alice", controller.overlaySessions.value["alice"]?.draft)
+
+    controller.updateSessionDraft("bob", "Draft for Bob")
+
+    // Switching back to Alice restores Alice's draft and minimizes Bob back to his bubble
+    assertTrue(controller.openOverlay(alice))
+    assertEquals("alice", controller.activeOverlay.value?.peerUid)
+    assertEquals("Draft for Alice", controller.activeOverlay.value?.draft)
+    assertEquals(listOf("bob"), controller.bubbles.value.map { it.id })
+    assertEquals("Draft for Bob", controller.overlaySessions.value["bob"]?.draft)
+
+    // Enforce max 5 sessions cap
+    for (i in 1..6) {
+      val p = ChatHeadBubble(id = "p$i", peerUid = "p$i", displayName = "Peer $i")
+      assertTrue(controller.openOverlay(p))
+    }
+    assertEquals(ChatHeadConstants.MAX_VISIBLE_BUBBLES, controller.overlaySessions.value.size)
+    assertEquals("p6", controller.activeOverlay.value?.peerUid)
+  }
+
+  @Test
+  fun `fullscreen overlay window params use MATCH_PARENT, adjustResize, focusable, and correct API type`() {
+    val modern = ChatHeadService.createFullscreenOverlayWindowParams(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    assertEquals(WindowManager.LayoutParams.MATCH_PARENT, modern.width)
+    assertEquals(WindowManager.LayoutParams.MATCH_PARENT, modern.height)
+    assertEquals(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, modern.type)
+    assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, modern.softInputMode)
+    assertEquals(0, modern.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+
+    val legacy = ChatHeadService.createFullscreenOverlayWindowParams(Build.VERSION_CODES.N_MR1)
+    assertEquals(WindowManager.LayoutParams.MATCH_PARENT, legacy.width)
+    assertEquals(WindowManager.LayoutParams.MATCH_PARENT, legacy.height)
+    @Suppress("DEPRECATION")
+    assertEquals(WindowManager.LayoutParams.TYPE_PHONE, legacy.type)
+    assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, legacy.softInputMode)
+  }
+
+  @Test
+  fun `overlay header removes separate minimize button and tapping avatar calls onMinimize`() {
+    var minimized = false
+    var closed = false
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "uid_alice",
+        peerName = "Alice",
+        messages =
+          listOf(
+            MessageEntity(
+              messageId = "m_own",
+              conversationId = "c1",
+              senderUid = "uid_self",
+              recipientUid = "uid_alice",
+              bodyText = "Editable overlay text",
+              sentAtMs = System.currentTimeMillis(),
+              expiresAtMs = System.currentTimeMillis() + 60_000L,
+              deliveryStatus = MessageEntity.STATUS_SENT,
+            )
+          ),
+      )
+    var editedArgs: Pair<String, String>? = null
+
+    composeRule.setContent {
+      AmKaTheme(isArabic = false) {
+        ChatOverlayContent(
+          uiState = state,
+          onMinimize = { minimized = true },
+          onClose = { closed = true },
+          onSendMessage = {},
+          onDraftChanged = {},
+          onAcceptRequest = {},
+          onDeclineRequest = {},
+          onBlockRequest = {},
+          onEditMessage = { id, text -> editedArgs = id to text },
+        )
+      }
+    }
+
+    composeRule.onNodeWithTag("overlay_minimize_button").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_avatar").assertIsDisplayed().performClick()
+    assertTrue(minimized)
+    assertFalse(closed)
+
+    // Long-press opens in-window action menu and edit card inside overlay
+    composeRule.onNodeWithText("Editable overlay text").performTouchInput { longClick() }
+    composeRule.onNodeWithTag("overlay_message_action_menu_m_own").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_action_edit_m_own").performClick()
+    composeRule.onNodeWithTag("overlay_edit_dialog").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_edit_save_button").performClick()
+    assertEquals("m_own" to "Editable overlay text", editedArgs)
   }
 
   private class FakeServicePort(var canDraw: Boolean) : ChatHeadServicePort {

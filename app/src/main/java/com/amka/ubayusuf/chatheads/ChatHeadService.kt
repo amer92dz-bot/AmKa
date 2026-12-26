@@ -119,6 +119,7 @@ class ChatHeadService : Service() {
           isOverlayVisible = isOverlayVisible,
           scope = serviceScope,
           onRequestActionClosed = { controller.closeOverlay(removeBubble = true) },
+          onDraftSessionChanged = controller::updateSessionDraft,
         ).also { it.start() }
 
       serviceScope.launch {
@@ -725,8 +726,10 @@ class ChatHeadService : Service() {
                     onAcceptRequest = { coordinator.acceptRequest() },
                     onDeclineRequest = { coordinator.declineRequest() },
                     onBlockRequest = { coordinator.blockRequest() },
-                    onHeaderDrag = { dx, dy -> dragOverlayWindowBy(dx, dy) },
                     onClearError = { coordinator.clearError() },
+                    onEditMessage = { id, text -> coordinator.editMessage(id, text) },
+                    onDeleteForMe = { id -> coordinator.deleteMessageForMe(id) },
+                    onDeleteForBoth = { id -> coordinator.deleteMessageForBoth(id) },
                   )
                 }
               }
@@ -775,43 +778,11 @@ class ChatHeadService : Service() {
   }
 
   @Suppress("DEPRECATION")
-  private fun createOverlayWindowParams(): WindowManager.LayoutParams {
-    val metrics = resources.displayMetrics
-    val horizontalMargin = dp(12)
-    val widthPx = (metrics.widthPixels - horizontalMargin * 2).coerceAtMost(dp(360)).coerceAtLeast(dp(260))
-    val heightPx = (metrics.heightPixels * 0.65f).roundToInt().coerceAtMost(dp(500)).coerceAtLeast(dp(320))
-    val type =
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-      } else {
-        WindowManager.LayoutParams.TYPE_PHONE
-      }
-    return WindowManager.LayoutParams(
-      widthPx,
-      heightPx,
-      type,
-      // Omit FLAG_NOT_FOCUSABLE so the composer TextField can receive focus and show the IME.
-      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-      PixelFormat.TRANSLUCENT,
-    ).apply {
-      gravity = Gravity.TOP or Gravity.START
-      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-      x = ((metrics.widthPixels - widthPx) / 2).coerceAtLeast(dp(4))
-      y = dp(72).coerceAtMost((metrics.heightPixels - heightPx - dp(24)).coerceAtLeast(dp(24)))
-    }
-  }
+  internal fun buildOverlayWindowParams(): WindowManager.LayoutParams =
+    createFullscreenOverlayWindowParams(Build.VERSION.SDK_INT)
 
-  private fun dragOverlayWindowBy(dx: Float, dy: Float) {
-    val wm = windowManager ?: return
-    val root = overlayRootView ?: return
-    val params = overlayParams ?: return
-    val metrics = resources.displayMetrics
-    val maxX = (metrics.widthPixels - params.width - dp(4)).coerceAtLeast(dp(4))
-    val maxY = (metrics.heightPixels - params.height - dp(24)).coerceAtLeast(dp(24))
-    params.x = (params.x + dx.roundToInt()).coerceIn(dp(4), maxX)
-    params.y = (params.y + dy.roundToInt()).coerceIn(dp(24), maxY)
-    runCatching { wm.updateViewLayout(root, params) }
-  }
+  private fun createOverlayWindowParams(): WindowManager.LayoutParams =
+    buildOverlayWindowParams()
 
   private fun removeOverlayWindowOnMain() {
     isOverlayVisible.value = false
@@ -875,5 +846,30 @@ class ChatHeadService : Service() {
     private const val ID_AVATAR = 10001
     private const val ID_BADGE = 10002
     private const val ID_LABEL = 10003
+
+    @Suppress("DEPRECATION")
+    internal fun createFullscreenOverlayWindowParams(sdkInt: Int): WindowManager.LayoutParams {
+      val type =
+        if (sdkInt >= Build.VERSION_CODES.O) {
+          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+          WindowManager.LayoutParams.TYPE_PHONE
+        }
+      return WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        type,
+        // Omit FLAG_NOT_FOCUSABLE so composer TextField and Back key receive events directly.
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        PixelFormat.TRANSLUCENT,
+      ).apply {
+        gravity = Gravity.TOP or Gravity.START
+        softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        if (sdkInt >= Build.VERSION_CODES.P) {
+          layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        }
+      }
+    }
   }
 }

@@ -17,11 +17,21 @@ data class ChatHeadBubble(
   val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
+data class OverlaySession(
+  val peerUid: String,
+  val bubbleId: String,
+  val peerName: String,
+  val photoUrl: String? = null,
+  val draft: String = "",
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
 data class ActiveOverlayState(
   val bubbleId: String,
   val peerUid: String,
   val peerName: String,
   val photoUrl: String? = null,
+  val draft: String = "",
 )
 
 object ChatHeadConstants {

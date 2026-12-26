@@ -81,6 +81,9 @@ class ChatHeadController(
   private val _activeOverlay = MutableStateFlow<ActiveOverlayState?>(null)
   val activeOverlay: StateFlow<ActiveOverlayState?> = _activeOverlay.asStateFlow()
 
+  private val _overlaySessions = MutableStateFlow<Map<String, OverlaySession>>(emptyMap())
+  val overlaySessions: StateFlow<Map<String, OverlaySession>> = _overlaySessions.asStateFlow()
+
   private var hiddenBubbleForOverlay: ChatHeadBubble? = null
 
   private val _lastStartResult = MutableStateFlow<ChatHeadStartResult?>(null)
@@ -175,27 +178,72 @@ class ChatHeadController(
 
     synchronized(lock) {
       val current = _bubbles.value.toMutableList()
-      // Restore previously hidden bubble if switching overlay to a different peer
+      val prevActive = _activeOverlay.value
       val prevHidden = hiddenBubbleForOverlay
-      if (prevHidden != null && prevHidden.id != bubble.id) {
+      val sessions = LinkedHashMap(_overlaySessions.value)
+
+      // Minimize previously fullscreen peer back to its bubble while keeping its session and draft.
+      if (prevActive != null && prevActive.peerUid != peerUid) {
+        sessions[prevActive.peerUid]?.let { prevSession ->
+          sessions[prevActive.peerUid] = prevSession.copy(draft = prevActive.draft)
+        }
+        val restored =
+          prevHidden
+            ?: ChatHeadBubble(
+              id = prevActive.bubbleId,
+              peerUid = prevActive.peerUid,
+              displayName = prevActive.peerName.ifBlank { null },
+              photoUrl = prevActive.photoUrl,
+              unreadCount = 1,
+            )
+        current.removeAll { it.id == restored.id || (restored.peerUid != null && it.peerUid == restored.peerUid) }
+        current.add(0, restored)
+      } else if (prevHidden != null && prevHidden.id != bubble.id && prevHidden.peerUid != peerUid) {
         current.removeAll { it.id == prevHidden.id }
         current.add(0, prevHidden)
       }
+
       val existing = current.firstOrNull { it.id == bubble.id || it.peerUid == peerUid }
       current.removeAll { it.id == bubble.id || it.peerUid == peerUid }
       hiddenBubbleForOverlay = (existing ?: bubble).copy(unreadCount = 1)
       _bubbles.value = current.take(maxVisibleBubbles)
+
       val existingSafeName =
         existing?.displayName
           ?.takeUnless { PeerDisplayNameResolver.isLikelyRawIdentifier(it, peerUid) }
           ?.let(PeerDisplayNameResolver::normalize)
           .orEmpty()
+      val existingSession = sessions.remove(peerUid)
+      val resolvedName =
+        existingSafeName
+          .ifBlank { safeBubbleDisplayName }
+          .ifBlank { existingSession?.peerName.orEmpty() }
+      val resolvedPhoto = existing?.photoUrl ?: bubble.photoUrl ?: existingSession?.photoUrl
+      val preservedDraft = existingSession?.draft.orEmpty()
+
+      val nextSession =
+        OverlaySession(
+          peerUid = peerUid,
+          bubbleId = bubble.id,
+          peerName = resolvedName,
+          photoUrl = resolvedPhoto,
+          draft = preservedDraft,
+          createdAtMs = existingSession?.createdAtMs ?: System.currentTimeMillis(),
+        )
+      sessions[peerUid] = nextSession
+      while (sessions.size > maxVisibleBubbles) {
+        val oldestKey = sessions.keys.firstOrNull { it != peerUid } ?: break
+        sessions.remove(oldestKey)
+      }
+      _overlaySessions.value = sessions
+
       _activeOverlay.value =
         ActiveOverlayState(
           bubbleId = bubble.id,
           peerUid = peerUid,
-          peerName = existingSafeName.ifBlank { safeBubbleDisplayName },
-          photoUrl = existing?.photoUrl ?: bubble.photoUrl,
+          peerName = resolvedName,
+          photoUrl = resolvedPhoto,
+          draft = preservedDraft,
         )
     }
 
@@ -207,10 +255,34 @@ class ChatHeadController(
     return true
   }
 
+  fun updateSessionDraft(peerUid: String, draft: String) {
+    if (peerUid.isBlank()) return
+    synchronized(lock) {
+      val sessions = LinkedHashMap(_overlaySessions.value)
+      val existing = sessions[peerUid]
+      if (existing != null) {
+        sessions[peerUid] = existing.copy(draft = draft)
+        _overlaySessions.value = sessions
+      }
+      val active = _activeOverlay.value
+      if (active != null && active.peerUid == peerUid && active.draft != draft) {
+        _activeOverlay.value = active.copy(draft = draft)
+      }
+    }
+  }
+
   /** Closes the floating overlay window and restores its chat head bubble. */
   fun minimizeOverlay() {
     val hasBubbles =
       synchronized(lock) {
+        val active = _activeOverlay.value
+        if (active != null) {
+          val sessions = LinkedHashMap(_overlaySessions.value)
+          sessions[active.peerUid]?.let { existing ->
+            sessions[active.peerUid] = existing.copy(draft = active.draft)
+            _overlaySessions.value = sessions
+          }
+        }
         val restored = hiddenBubbleForOverlay
         hiddenBubbleForOverlay = null
         _activeOverlay.value = null
@@ -250,6 +322,10 @@ class ChatHeadController(
         _activeOverlay.value = null
         hiddenBubbleForOverlay = null
         if (active != null || hidden != null) {
+          val sessions = LinkedHashMap(_overlaySessions.value)
+          if (active != null) sessions.remove(active.peerUid)
+          hidden?.peerUid?.let { sessions.remove(it) }
+          _overlaySessions.value = sessions
           _bubbles.value =
             _bubbles.value.filterNot {
               (active != null && (it.id == active.bubbleId || it.peerUid == active.peerUid)) ||
@@ -280,9 +356,10 @@ class ChatHeadController(
   fun closeOverlayOnly() {
     val hadOverlay =
       synchronized(lock) {
-        val open = _activeOverlay.value != null || hiddenBubbleForOverlay != null
+        val open = _activeOverlay.value != null || hiddenBubbleForOverlay != null || _overlaySessions.value.isNotEmpty()
         _activeOverlay.value = null
         hiddenBubbleForOverlay = null
+        _overlaySessions.value = emptyMap()
         open
       }
     if (!hadOverlay) return
@@ -345,10 +422,14 @@ class ChatHeadController(
     val hasAnyContent =
       synchronized(lock) {
         val active = _activeOverlay.value
+        val sessions = LinkedHashMap(_overlaySessions.value)
         if (active != null && active.bubbleId == bubbleId) {
           _activeOverlay.value = null
           hiddenBubbleForOverlay = null
+          sessions.remove(active.peerUid)
         }
+        sessions.entries.removeAll { it.value.bubbleId == bubbleId }
+        _overlaySessions.value = sessions
         val remaining = _bubbles.value.filterNot { it.id == bubbleId }.also { _bubbles.value = it }
         remaining.isNotEmpty() || _activeOverlay.value != null
       }
@@ -375,6 +456,9 @@ class ChatHeadController(
           _activeOverlay.value = null
           hiddenBubbleForOverlay = null
         }
+        val sessions = LinkedHashMap(_overlaySessions.value)
+        sessions.remove(peerUid)
+        _overlaySessions.value = sessions
         val remaining =
           _bubbles.value.filterNot { it.peerUid == peerUid || it.id == peerUid }.also {
             _bubbles.value = it
@@ -399,6 +483,7 @@ class ChatHeadController(
     synchronized(lock) {
       _bubbles.value = emptyList()
       _activeOverlay.value = null
+      _overlaySessions.value = emptyMap()
       hiddenBubbleForOverlay = null
     }
     pendingServiceRetry = false

@@ -1103,6 +1103,230 @@ class ChatRelayRepository(
     )
   }
 
+  suspend fun editMessage(
+    selfUid: String,
+    selfDeviceId: String,
+    messageId: String,
+    newText: String,
+    nowMs: Long = System.currentTimeMillis(),
+  ): AmKaResult<Unit> =
+    withContext(Dispatchers.IO) {
+      val trimmed = newText.trim()
+      if (trimmed.isEmpty()) {
+        return@withContext AmKaResult.Error("Message cannot be empty.")
+      }
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: return@withContext AmKaResult.Error("Local vault unavailable.")
+      val msg =
+        localDb.messageDao().getMessage(messageId)
+          ?: return@withContext AmKaResult.Error("Message not found.")
+      val conv = localDb.conversationDao().getConversation(msg.conversationId)
+      val isIncomingRequest =
+        conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+      val caps =
+        MessageActionPolicy.evaluate(
+          message = msg,
+          selfUid = selfUid,
+          isIncomingRequest = isIncomingRequest,
+          nowMs = nowMs,
+        )
+      if (!caps.canEdit) {
+        return@withContext AmKaResult.Error("This message cannot be edited.")
+      }
+
+      localDb.withTransaction {
+        localDb.messageDao().updateMessageEdited(messageId, trimmed, nowMs)
+        recomputeConversationSummaryLocked(localDb, selfUid, msg.conversationId)
+      }
+
+      if (!remotePort.isAvailable) {
+        return@withContext AmKaResult.Success(Unit)
+      }
+      try {
+        val controlId = "edit_${UUID.randomUUID()}"
+        val ttlMs = ConversationEntity.MIN_SPARK_RELAY_MS
+        val encrypted =
+          encryptWithSessionEstablishment(selfUid, msg.recipientUid) { keyVersion ->
+            WireMessageEnvelope(
+              msgId = controlId,
+              senderUid = selfUid,
+              text = trimmed,
+              sentAtMs = nowMs,
+              expiresInMs = ttlMs,
+              keyVersion = keyVersion,
+              kind = WireMessageEnvelope.KIND_EDIT_MESSAGE,
+              targetMsgId = messageId,
+            )
+          }
+        remotePort.uploadRelayMessage(
+          OutboundRelayUpload(
+            messageId = controlId,
+            senderUid = selfUid,
+            recipientUid = msg.recipientUid,
+            conversationId = msg.conversationId,
+            senderDeviceId = selfDeviceId,
+            signalMsgType = encrypted.signalMsgType,
+            ciphertext = encrypted.ciphertext,
+            chunkCount = 0,
+            status = RelayMessageDoc.STATUS_READY,
+            expiresAtEpochMs = nowMs + ttlMs,
+          )
+        )
+        AmKaResult.Success(Unit)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        Log.w("AmKaRelay", "Failed uploading edit control for message")
+        AmKaResult.Error(handleFirestoreError(e, OperationType.WRITE, "relay/${msg.recipientUid}/inbox", selfUid), e)
+      }
+    }
+
+  suspend fun deleteMessageForMe(
+    selfUid: String,
+    messageId: String,
+    nowMs: Long = System.currentTimeMillis(),
+  ): AmKaResult<Unit> =
+    withContext(Dispatchers.IO) {
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: return@withContext AmKaResult.Error("Local vault unavailable.")
+      val msg = localDb.messageDao().getMessage(messageId) ?: return@withContext AmKaResult.Success(Unit)
+      if (msg.isDeleted != 0 || msg.expiresAtMs <= nowMs) {
+        return@withContext AmKaResult.Error("This message cannot be deleted.")
+      }
+      val mediaPath = msg.localMediaPath
+      localDb.withTransaction {
+        localDb.messageDao().deleteById(messageId)
+        recomputeConversationSummaryLocked(localDb, selfUid, msg.conversationId)
+      }
+      deleteUnreferencedMedia(localDb, selfUid, mediaPath)
+      AmKaResult.Success(Unit)
+    }
+
+  suspend fun deleteMessageForBoth(
+    selfUid: String,
+    selfDeviceId: String,
+    messageId: String,
+    nowMs: Long = System.currentTimeMillis(),
+  ): AmKaResult<Unit> =
+    withContext(Dispatchers.IO) {
+      val localDb =
+        runCatching { databaseProvider.getDatabaseForUser(selfUid) }.getOrNull()
+          ?: return@withContext AmKaResult.Error("Local vault unavailable.")
+      val msg =
+        localDb.messageDao().getMessage(messageId)
+          ?: return@withContext AmKaResult.Error("Message not found.")
+      val conv = localDb.conversationDao().getConversation(msg.conversationId)
+      val isIncomingRequest =
+        conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+      val caps =
+        MessageActionPolicy.evaluate(
+          message = msg,
+          selfUid = selfUid,
+          isIncomingRequest = isIncomingRequest,
+          nowMs = nowMs,
+        )
+      if (!caps.canDeleteForBoth) {
+        return@withContext AmKaResult.Error("This message cannot be deleted for both.")
+      }
+      val mediaPath = msg.localMediaPath
+      localDb.withTransaction {
+        localDb.messageDao().markMessageDeleted(messageId)
+        recomputeConversationSummaryLocked(localDb, selfUid, msg.conversationId)
+      }
+      deleteUnreferencedMedia(localDb, selfUid, mediaPath)
+
+      if (!remotePort.isAvailable) {
+        return@withContext AmKaResult.Success(Unit)
+      }
+      try {
+        val controlId = "del_${UUID.randomUUID()}"
+        val ttlMs = ConversationEntity.MIN_SPARK_RELAY_MS
+        val encrypted =
+          encryptWithSessionEstablishment(selfUid, msg.recipientUid) { keyVersion ->
+            WireMessageEnvelope(
+              msgId = controlId,
+              senderUid = selfUid,
+              text = "",
+              sentAtMs = nowMs,
+              expiresInMs = ttlMs,
+              keyVersion = keyVersion,
+              kind = WireMessageEnvelope.KIND_DELETE_MESSAGE,
+              targetMsgId = messageId,
+              deleteScope = WireMessageEnvelope.DELETE_SCOPE_BOTH,
+            )
+          }
+        remotePort.uploadRelayMessage(
+          OutboundRelayUpload(
+            messageId = controlId,
+            senderUid = selfUid,
+            recipientUid = msg.recipientUid,
+            conversationId = msg.conversationId,
+            senderDeviceId = selfDeviceId,
+            signalMsgType = encrypted.signalMsgType,
+            ciphertext = encrypted.ciphertext,
+            chunkCount = 0,
+            status = RelayMessageDoc.STATUS_READY,
+            expiresAtEpochMs = nowMs + ttlMs,
+          )
+        )
+        AmKaResult.Success(Unit)
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        Log.w("AmKaRelay", "Failed uploading delete control for message")
+        AmKaResult.Error(handleFirestoreError(e, OperationType.WRITE, "relay/${msg.recipientUid}/inbox", selfUid), e)
+      }
+    }
+
+  private suspend fun recomputeConversationSummaryLocked(
+    localDb: AmKaDatabase,
+    selfUid: String,
+    conversationId: String,
+  ) {
+    val conv = localDb.conversationDao().getConversation(conversationId) ?: return
+    val latestRemaining = localDb.messageDao().getLatestMessageForConversation(conversationId)
+    if (latestRemaining == null) {
+      if (conv.lastMessagePreview.isNotBlank() || conv.lastMessageAtMs != 0L || conv.unreadCount != 0) {
+        localDb.conversationDao().updateConversationSummary(
+          conversationId = conversationId,
+          preview = "",
+          lastMessageAtMs = 0L,
+          unreadCount = 0,
+        )
+      }
+    } else {
+      val refreshedPreview = previewForMessage(latestRemaining)
+      val refreshedUnread = localDb.messageDao().countUnreadInbound(conversationId, selfUid)
+      if (
+        conv.lastMessagePreview != refreshedPreview ||
+          conv.lastMessageAtMs != latestRemaining.sentAtMs ||
+          conv.unreadCount != refreshedUnread
+      ) {
+        localDb.conversationDao().updateConversationSummary(
+          conversationId = conversationId,
+          preview = refreshedPreview,
+          lastMessageAtMs = latestRemaining.sentAtMs,
+          unreadCount = refreshedUnread,
+        )
+      }
+    }
+  }
+
+  private suspend fun deleteUnreferencedMedia(
+    localDb: AmKaDatabase,
+    selfUid: String,
+    mediaPath: String?,
+  ) {
+    val path = mediaPath?.takeIf { it.isNotBlank() } ?: return
+    val storage = attachmentStorage ?: return
+    val stillReferenced = localDb.messageDao().countMessagesReferencingMedia(path) > 0
+    if (!stillReferenced) {
+      storage.deleteUserAttachmentFile(selfUid, path)
+    }
+  }
+
   suspend fun updateConversationExpiry(
     selfUid: String,
     conversationId: String,
@@ -2017,6 +2241,55 @@ class ChatRelayRepository(
               return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
             }
 
+            if (env.kind == WireMessageEnvelope.KIND_EDIT_MESSAGE) {
+              val targetId = env.targetMsgId?.takeIf { it.isNotBlank() }
+              val editedText = env.text.trim()
+              val nowMs = System.currentTimeMillis()
+              if (!isDeclined && targetId != null && editedText.isNotEmpty()) {
+                localDb.withTransaction {
+                  val localMsg = localDb.messageDao().getMessage(targetId)
+                  if (
+                    localMsg != null &&
+                      localMsg.senderUid == senderUid &&
+                      localMsg.conversationId == conversationId &&
+                      localMsg.isDeleted == 0 &&
+                      localMsg.expiresAtMs > nowMs &&
+                      localMsg.mediaType.isNullOrBlank()
+                  ) {
+                    localDb.messageDao().updateMessageEdited(targetId, editedText, env.sentAtMs)
+                    recomputeConversationSummaryLocked(localDb, selfUid, conversationId)
+                  }
+                }
+              }
+              return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
+            }
+
+            if (env.kind == WireMessageEnvelope.KIND_DELETE_MESSAGE) {
+              val targetId = env.targetMsgId?.takeIf { it.isNotBlank() }
+              val scopeValid =
+                env.deleteScope == null || env.deleteScope == WireMessageEnvelope.DELETE_SCOPE_BOTH
+              val nowMs = System.currentTimeMillis()
+              if (!isDeclined && targetId != null && scopeValid) {
+                var removedMediaPath: String? = null
+                localDb.withTransaction {
+                  val localMsg = localDb.messageDao().getMessage(targetId)
+                  if (
+                    localMsg != null &&
+                      localMsg.senderUid == senderUid &&
+                      localMsg.conversationId == conversationId &&
+                      localMsg.isDeleted == 0 &&
+                      localMsg.expiresAtMs > nowMs
+                  ) {
+                    removedMediaPath = localMsg.localMediaPath
+                    localDb.messageDao().markMessageDeleted(targetId)
+                    recomputeConversationSummaryLocked(localDb, selfUid, conversationId)
+                  }
+                }
+                deleteUnreferencedMedia(localDb, selfUid, removedMediaPath)
+              }
+              return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
+            }
+
             if (isDeclined) {
               Log.i("AmKaRelay", "Dropped inbound message $messageId from declined peer $senderUid")
               return@withLock InboundDecryptionOutcome.ConsumedControlOrDeclined
@@ -2473,6 +2746,7 @@ class ChatRelayRepository(
     }
 
   private fun previewForMessage(msg: MessageEntity): String {
+    if (msg.isDeleted != 0) return MessageEntity.DELETED_PREVIEW_SENTINEL
     val trimmed = msg.bodyText.trim()
     if (trimmed.isNotEmpty()) return trimmed.take(80)
     val mime = msg.mediaType?.takeIf { it.isNotBlank() } ?: return ""
