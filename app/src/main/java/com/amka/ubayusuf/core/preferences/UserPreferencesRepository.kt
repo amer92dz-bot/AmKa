@@ -87,6 +87,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
     fun notifiedRelayIds(scope: String) = stringPreferencesKey("notified_relay_ids_$scope")
     fun chatHeadsEnabled(scope: String) = booleanPreferencesKey("chat_heads_enabled_$scope")
     fun chatHeadsShowName(scope: String) = booleanPreferencesKey("chat_heads_show_name_$scope")
+    fun keepConnectedEnabled(scope: String) = booleanPreferencesKey("keep_connected_enabled_$scope")
   }
 
   private val jsonCodec = Json { ignoreUnknownKeys = true }
@@ -165,6 +166,7 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it.remove(Keys.notifiedRelayIds(scope))
       it.remove(Keys.chatHeadsEnabled(scope))
       it.remove(Keys.chatHeadsShowName(scope))
+      it.remove(Keys.keepConnectedEnabled(scope))
     }
   }
 
@@ -361,6 +363,22 @@ class UserPreferencesRepository(private val dataStore: DataStore<Preferences>) {
       it.remove(Keys.chatHeadsEnabled(scope))
       it.remove(Keys.chatHeadsShowName(scope))
     }
+  }
+
+  fun observeKeepConnectedEnabled(uid: String?): Flow<Boolean> {
+    if (uid.isNullOrBlank()) return kotlinx.coroutines.flow.flowOf(true)
+    val key = Keys.keepConnectedEnabled(vaultScopeForUid(uid))
+    return dataStore.data.map { prefs -> prefs[key] ?: true }
+  }
+
+  suspend fun isKeepConnectedEnabled(uid: String): Boolean {
+    val key = Keys.keepConnectedEnabled(vaultScopeForUid(uid))
+    return dataStore.data.first()[key] ?: true
+  }
+
+  suspend fun setKeepConnectedEnabled(uid: String, enabled: Boolean) {
+    val key = Keys.keepConnectedEnabled(vaultScopeForUid(uid))
+    dataStore.edit { it[key] = enabled }
   }
 
   private fun decodeStringList(raw: String?): List<String> {

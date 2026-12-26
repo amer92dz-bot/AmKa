@@ -55,3 +55,15 @@ After pushing or running manually:
 - **Manual trigger:** Open **Actions > Bundle Source Code for Review > Run workflow** in GitHub.
 - **Reading the raw bundle:** Fetch the raw file URL directly from the `code-bundle` branch on GitHub:
   `https://raw.githubusercontent.com/<owner>/<repo>/code-bundle/docs/ALL_CODE.md`
+
+## Samsung One UI Background Notification Setup
+Because AmKa is 100% free/Spark-only (no FCM server or Cloud Functions), background message alerts depend on keeping AmKa allowed to run on devices with aggressive battery management (especially Samsung One UI). Apply these settings once on each phone:
+1. **AmKa Settings → Notifications:** Ensure notifications are enabled and leave **Keep connected** turned **ON**.
+2. **Battery:** Android **Settings → Apps → AmKa → Battery → Unrestricted**.
+3. **Background usage limits:** Android **Settings → Device care → Battery → Background usage limits**:
+   - Add **AmKa** to **Never sleeping apps**.
+   - Remove **AmKa** from **Sleeping apps** and **Deep sleeping apps** if listed.
+4. **Mobile data:** Android **Settings → Apps → AmKa → Mobile data → Allow background data usage** (and **Allow data usage while Data saver is on** if you use Data saver).
+5. **Chat heads (optional):** Android **Settings → Apps → AmKa → Appear on top** (Display over other apps) → **Allowed**.
+6. **After reboot or force-stop:** Open AmKa once to restart the quiet background connection service.
+

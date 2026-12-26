@@ -29,8 +29,10 @@ import com.amka.ubayusuf.chatheads.ChatHeadConstants
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
 import com.amka.ubayusuf.data.auth.AccountGateState
 import com.amka.ubayusuf.data.local.ConversationEntity
+import com.amka.ubayusuf.notifications.ConnectionKeepAliveService
 import com.amka.ubayusuf.notifications.InboundNotificationScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import com.amka.ubayusuf.ui.AppUiState
 import com.amka.ubayusuf.ui.AppViewModel
 import com.amka.ubayusuf.ui.auth.AuthScreen
@@ -56,6 +58,20 @@ class MainActivity : ComponentActivity() {
     super.onNewIntent(intent)
     setIntent(intent)
     extractChatHeadTarget(intent)
+  }
+
+  override fun onStart() {
+    super.onStart()
+    val container = (application as? AmKaApplication)?.container ?: return
+    val uid = container.currentApprovedUid ?: return
+    container.applicationScope.launch {
+      val enabled =
+        runCatching { container.preferencesRepository.isKeepConnectedEnabled(uid) }
+          .getOrDefault(true)
+      if (enabled) {
+        ConnectionKeepAliveService.startSafely(applicationContext)
+      }
+    }
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,9 +100,26 @@ class MainActivity : ComponentActivity() {
               },
               onCancelBackgroundNotifications = {
                 runCatching { InboundNotificationScheduler.cancelAll(applicationContext) }
+                ConnectionKeepAliveService.stopSafely(applicationContext)
               },
               onDismissChatHeadForPeer = container.chatHeadController::dismissForPeer,
               onStopAndClearChatHeads = container.chatHeadController::clearAllAndStop,
+              onStartKeepAlive = { uid ->
+                container.applicationScope.launch {
+                  val enabled =
+                    runCatching { container.preferencesRepository.isKeepConnectedEnabled(uid) }
+                      .getOrDefault(true)
+                  if (enabled && container.isAppForeground.value) {
+                    ConnectionKeepAliveService.startSafely(applicationContext)
+                  }
+                }
+              },
+              onStopKeepAlive = {
+                ConnectionKeepAliveService.stopSafely(applicationContext)
+              },
+              onApprovedUidChanged = { uid ->
+                container.currentApprovedUid = uid
+              },
               backgroundSyncScope = container.applicationScope,
             )
         )
@@ -180,6 +213,7 @@ class MainActivity : ComponentActivity() {
               onSetChatHeadsEnabled = appViewModel::setChatHeadsEnabled,
               onSetChatHeadsShowName = appViewModel::setChatHeadsShowName,
               chatHeadStartResult = chatHeadStartResult,
+              onSetKeepConnectedEnabled = appViewModel::setKeepConnectedEnabled,
             )
           }
         }
@@ -248,6 +282,7 @@ fun AmKaRootContent(
   onSetChatHeadsEnabled: (Boolean) -> Unit = {},
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
   chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
+  onSetKeepConnectedEnabled: (Boolean) -> Unit = {},
 ) {
   val resolvedErrorMessage =
     uiState.errorMessageRes?.let { stringResource(it) } ?: uiState.errorMessage
@@ -364,6 +399,8 @@ fun AmKaRootContent(
             onSetChatHeadsEnabled = onSetChatHeadsEnabled,
             onSetChatHeadsShowName = onSetChatHeadsShowName,
             chatHeadStartResult = chatHeadStartResult,
+            keepConnectedEnabled = uiState.keepConnectedEnabled,
+            onSetKeepConnectedEnabled = onSetKeepConnectedEnabled,
           )
         }
       }

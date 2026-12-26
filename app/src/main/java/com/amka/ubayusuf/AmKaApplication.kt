@@ -3,9 +3,11 @@ package com.amka.ubayusuf
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.util.Log
 import com.amka.ubayusuf.chatheads.AndroidChatHeadServicePort
 import com.amka.ubayusuf.chatheads.ChatHeadController
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import com.amka.ubayusuf.core.firebase.CredentialAuthHelper
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
@@ -14,7 +16,9 @@ import com.amka.ubayusuf.data.auth.AccountDeletionCoordinator
 import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.notifications.BackgroundInboundNotifier
+import com.amka.ubayusuf.notifications.ConnectionKeepAliveService
 import com.amka.ubayusuf.notifications.InboundNotificationHelper
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,10 +29,20 @@ import kotlinx.coroutines.launch
 
 class AppContainer(
   application: Application,
-  val applicationScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+  val applicationScope: CoroutineScope =
+    CoroutineScope(
+      SupervisorJob() +
+        Dispatchers.IO +
+        CoroutineExceptionHandler { _, t ->
+          Log.w("AmKaApp", "Uncaught coroutine error", t)
+          DiagnosticLog.log(DiagnosticLog.TAG_SYNC_ERR, "app:${t::class.java.simpleName}")
+        },
+    ),
 ) {
   private val _isAppForeground = MutableStateFlow(false)
   val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
+
+  @Volatile var currentApprovedUid: String? = null
 
   internal fun setAppForeground(isForeground: Boolean) {
     _isAppForeground.value = isForeground
@@ -68,6 +82,11 @@ class AppContainer(
     )
   val localAttachmentStorage =
     com.amka.ubayusuf.data.messaging.LocalAttachmentStorage(application)
+  private val bgNotifyExceptionHandler =
+    CoroutineExceptionHandler { _, t ->
+      Log.w("AmKaApp", "Background notify coroutine failed", t)
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "scope_err:${t::class.java.simpleName}")
+    }
   val chatRelayRepository =
     com.amka.ubayusuf.data.messaging.ChatRelayRepository(
       sparkProvider = firebaseSparkProvider,
@@ -77,13 +96,23 @@ class AppContainer(
       prefsRepo = preferencesRepository,
       onBackgroundInboundMessage = { selfUid, peerUid, peerName, messageId, isMessageRequest ->
         if (!_isAppForeground.value) {
-          applicationScope.launch {
+          applicationScope.launch(bgNotifyExceptionHandler) {
             backgroundInboundNotifier.handleInboundMessage(
               selfUid = selfUid,
               peerUid = peerUid,
               peerName = peerName,
               messageId = messageId,
               isMessageRequest = isMessageRequest,
+            )
+          }
+        }
+      },
+      onRelayItemsArrived = { selfUid, items ->
+        if (!_isAppForeground.value && items.isNotEmpty()) {
+          applicationScope.launch(bgNotifyExceptionHandler) {
+            backgroundInboundNotifier.handleRelayItemsArrived(
+              selfUid = selfUid,
+              items = items,
             )
           }
         }
@@ -110,7 +139,15 @@ class AmKaApplication : Application() {
   lateinit var container: AppContainer
     private set
 
-  private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val applicationScope =
+    CoroutineScope(
+      SupervisorJob() +
+        Dispatchers.IO +
+        CoroutineExceptionHandler { _, t ->
+          Log.w("AmKaApp", "Uncaught app coroutine error", t)
+          DiagnosticLog.log(DiagnosticLog.TAG_SYNC_ERR, "app:${t::class.java.simpleName}")
+        },
+    )
 
   override fun onCreate() {
     super.onCreate()
@@ -118,6 +155,7 @@ class AmKaApplication : Application() {
     container.firebaseSparkProvider.initializeDefaultInstances()
     InboundNotificationHelper.ensureMessageNotificationChannel(this)
     InboundNotificationHelper.ensureChatHeadsNotificationChannel(this)
+    InboundNotificationHelper.ensureConnectionNotificationChannel(this)
     registerActivityLifecycleCallbacks(
       object : ActivityLifecycleCallbacks {
         private var startedActivities = 0
@@ -133,6 +171,15 @@ class AmKaApplication : Application() {
             InboundNotificationHelper.clearInboundNotifications(this@AmKaApplication)
             container.chatHeadController.retryStartIfPending()
             applicationScope.launch {
+              val uid = container.currentApprovedUid
+              if (!uid.isNullOrBlank()) {
+                val keepConnected =
+                  runCatching { container.preferencesRepository.isKeepConnectedEnabled(uid) }
+                    .getOrDefault(true)
+                if (keepConnected) {
+                  ConnectionKeepAliveService.startSafely(this@AmKaApplication)
+                }
+              }
               container.appUpdateRepository.cleanupLaunchedApkIfReturned()
             }
           }

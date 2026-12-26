@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,7 @@ class AndroidChatHeadServicePort(
   override fun ensureServiceRunning(): ChatHeadStartResult {
     if (!canDrawOverlays()) {
       Log.w(TAG, "Overlay permission missing; cannot start ChatHeadService")
+      DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, "missing_overlay_perm")
       return ChatHeadStartResult.MissingOverlayPermission
     }
     val intent =
@@ -27,6 +29,7 @@ class AndroidChatHeadServicePort(
       }
     return try {
       ContextCompat.startForegroundService(context, intent)
+      DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, "started")
       ChatHeadStartResult.Started
     } catch (e: Exception) {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -34,14 +37,17 @@ class AndroidChatHeadServicePort(
       ) {
         val reason = e.message ?: "ForegroundServiceStartNotAllowedException"
         Log.w(TAG, "Background FGS start blocked by Android 12+: $reason")
+        DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, "blocked_fgs")
         ChatHeadStartResult.ForegroundServiceBlocked(reason)
       } else if (e is SecurityException) {
         val reason = e.message ?: "SecurityException"
         Log.w(TAG, "SecurityException starting ChatHeadService: $reason")
+        DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, "blocked_security")
         ChatHeadStartResult.ForegroundServiceBlocked(reason)
       } else {
         val reason = e.message ?: e::class.java.simpleName
         Log.w(TAG, "Failed to start ChatHeadService: $reason", e)
+        DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, "failed:${e::class.java.simpleName}")
         ChatHeadStartResult.Failed(reason)
       }
     }
@@ -157,6 +163,14 @@ class ChatHeadController(
 
   internal fun reportServiceStartFailure(result: ChatHeadStartResult) {
     _lastStartResult.value = result
+    val tagDetail =
+      when (result) {
+        is ChatHeadStartResult.ForegroundServiceBlocked -> "service_blocked"
+        ChatHeadStartResult.MissingOverlayPermission -> "service_missing_perm"
+        is ChatHeadStartResult.Failed -> "service_failed"
+        ChatHeadStartResult.Started -> "service_started"
+      }
+    DiagnosticLog.log(DiagnosticLog.TAG_FGS_START, tagDetail)
     pendingServiceRetry =
       result is ChatHeadStartResult.ForegroundServiceBlocked ||
         result is ChatHeadStartResult.Failed

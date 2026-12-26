@@ -319,4 +319,25 @@
     <string name="settings_notifications_test_sent">Test notification sent</string>
     <string name="settings_notifications_test_failed">Notification blocked — check permission and channel settings</string>
     <string name="settings_chat_heads_fgs_blocked">Android blocked opening a bubble in the background. Tap &quot;Show bubble&quot; on a notification to open it.</string>
+
+    <!-- Keep Connected & Diagnostics -->
+    <string name="notif_channel_connection_name">Background Connection</string>
+    <string name="notif_channel_connection_desc">Silent status notification shown when Keep connected is enabled.</string>
+    <string name="keep_alive_notif_title">AmKa connected</string>
+    <string name="keep_alive_notif_body">Keeping message sync active in the background.</string>
+    <string name="keep_alive_action_stop">Stop</string>
+
+    <string name="settings_keep_connected_toggle">Keep connected</string>
+    <string name="settings_keep_connected_desc">Shows a quiet notification so AmKa receives message alerts reliably in the background.</string>
+
+    <string name="settings_diagnostics_section">Diagnostics</string>
+    <string name="settings_diagnostics_desc">Recent connection and notification events stored in memory on this device. Message content is never logged.</string>
+    <string name="settings_diagnostics_view_btn">View log</string>
+    <string name="settings_diagnostics_copy_btn">Copy log</string>
+    <string name="settings_diagnostics_clear_btn">Clear log</string>
+    <string name="settings_diagnostics_dialog_title">Diagnostic log</string>
+    <string name="settings_diagnostics_empty">No events recorded yet.</string>
+    <string name="settings_diagnostics_copied">Diagnostic log copied.</string>
+    <string name="settings_diagnostics_cleared">Diagnostic log cleared.</string>
+    <string name="settings_diagnostics_close_btn">Close</string>
 </resources>

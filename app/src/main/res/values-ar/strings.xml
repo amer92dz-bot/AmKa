@@ -319,4 +319,25 @@
     <string name="settings_notifications_test_sent">تم إرسال الإشعار التجريبي</string>
     <string name="settings_notifications_test_failed">الإشعار محظور — تحقّق من الإذن وإعدادات القناة</string>
     <string name="settings_chat_heads_fgs_blocked">منع أندرويد فتح الفقاعة في الخلفية. اضغط على &quot;إظهار الفقاعة&quot; في الإشعار لفتحها.</string>
+
+    <!-- Keep Connected & Diagnostics -->
+    <string name="notif_channel_connection_name">الاتصال في الخلفية</string>
+    <string name="notif_channel_connection_desc">إشعار صامت يظهر عند تفعيل الاتصال الدائم.</string>
+    <string name="keep_alive_notif_title">AmKa متصل</string>
+    <string name="keep_alive_notif_body">يتم الحفاظ على مزامنة الرسائل في الخلفية.</string>
+    <string name="keep_alive_action_stop">إيقاف</string>
+
+    <string name="settings_keep_connected_toggle">الاتصال الدائم</string>
+    <string name="settings_keep_connected_desc">يعرض إشعاراً صامتاً ليصل تنبيه الرسائل بموثوقية في الخلفية.</string>
+
+    <string name="settings_diagnostics_section">التشخيص</string>
+    <string name="settings_diagnostics_desc">أحدث أحداث الاتصال والإشعارات المحفوظة مؤقتاً في ذاكرة الجهاز. لا يُسجَّل محتوى الرسائل أبداً.</string>
+    <string name="settings_diagnostics_view_btn">عرض السجل</string>
+    <string name="settings_diagnostics_copy_btn">نسخ السجل</string>
+    <string name="settings_diagnostics_clear_btn">مسح السجل</string>
+    <string name="settings_diagnostics_dialog_title">سجل التشخيص</string>
+    <string name="settings_diagnostics_empty">لا توجد أحداث مسجّلة بعد.</string>
+    <string name="settings_diagnostics_copied">تم نسخ سجل التشخيص.</string>
+    <string name="settings_diagnostics_cleared">تم مسح سجل التشخيص.</string>
+    <string name="settings_diagnostics_close_btn">إغلاق</string>
 </resources>

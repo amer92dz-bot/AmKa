@@ -8,6 +8,7 @@ import com.amka.ubayusuf.AmKaApplication
 import com.amka.ubayusuf.chatheads.ChatHeadBubble
 import com.amka.ubayusuf.chatheads.ChatHeadController
 import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.unwrapFirebaseException
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
@@ -86,13 +87,18 @@ class InboundRelayNotificationRunner(
 ) {
   suspend fun execute(runAttemptCount: Int = 0): ListenableWorker.Result {
     val signedInUid = currentUidProvider()?.takeIf { it.isNotBlank() }
-      ?: return ListenableWorker.Result.success()
+      ?: run {
+        DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "skip_no_uid")
+        return ListenableWorker.Result.success()
+      }
 
     if (!expectedUid.isNullOrBlank() && signedInUid != expectedUid) {
+      DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "skip_uid_mismatch")
       return ListenableWorker.Result.success()
     }
 
     if (isAppForeground()) {
+      DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "skip_foreground")
       return ListenableWorker.Result.success()
     }
 
@@ -107,9 +113,15 @@ class InboundRelayNotificationRunner(
           (unwrapped.code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
             unwrapped.code == FirebaseFirestoreException.Code.UNAUTHENTICATED)
         ) {
+          DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "skip_auth:${unwrapped.code.name}")
           return ListenableWorker.Result.success()
         }
-        return if (runAttemptCount < MAX_TRANSIENT_RETRIES) {
+        val willRetry = runAttemptCount < MAX_TRANSIENT_RETRIES
+        DiagnosticLog.log(
+          DiagnosticLog.TAG_WORKER_RUN,
+          "fetch_err:${e::class.java.simpleName} retry=$willRetry",
+        )
+        return if (willRetry) {
           ListenableWorker.Result.retry()
         } else {
           ListenableWorker.Result.success()
@@ -117,12 +129,14 @@ class InboundRelayNotificationRunner(
       }
 
     if (readyItems.isEmpty()) {
+      DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "empty")
       return ListenableWorker.Result.success()
     }
 
     val previouslyNotified = prefsRepo.getNotifiedRelayIds(signedInUid)
     val unseen = readyItems.filter { it.messageId !in previouslyNotified }
     if (unseen.isEmpty()) {
+      DiagnosticLog.log(DiagnosticLog.TAG_WORKER_RUN, "all_notified n=${readyItems.size}")
       return ListenableWorker.Result.success()
     }
 
@@ -167,6 +181,10 @@ class InboundRelayNotificationRunner(
     if (posted) {
       prefsRepo.recordNotifiedRelayIds(signedInUid, unseen.map { it.messageId })
     }
+    DiagnosticLog.log(
+      DiagnosticLog.TAG_WORKER_RUN,
+      "done ready=${readyItems.size} unseen=${filteredUnseen.size} posted=$posted",
+    )
 
     if (canShowBubbles) {
       val showName = runCatching { chatHeadShowNameChecker(signedInUid) }.getOrDefault(false)

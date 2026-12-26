@@ -131,6 +131,7 @@ data class AppUiState(
   val backupState: BackupOperationState = BackupOperationState.Idle,
   val chatHeadsEnabled: Boolean = false,
   val chatHeadsShowName: Boolean = false,
+  val keepConnectedEnabled: Boolean = true,
 )
 
 private data class FeedbackState(
@@ -157,6 +158,9 @@ class AppViewModel(
   private val onCancelBackgroundNotifications: () -> Unit = {},
   private val onDismissChatHeadForPeer: (String) -> Unit = {},
   private val onStopAndClearChatHeads: () -> Unit = {},
+  private val onStartKeepAlive: (String) -> Unit = {},
+  private val onStopKeepAlive: () -> Unit = {},
+  private val onApprovedUidChanged: (String?) -> Unit = {},
   private val backgroundSyncScope: CoroutineScope? = null,
 ) : ViewModel() {
 
@@ -218,10 +222,12 @@ class AppViewModel(
         .collect { gate ->
           if (gate is AccountGateState.Loading) return@collect
           val approvedUid = (gate as? AccountGateState.Approved)?.profile?.uid
+          onApprovedUidChanged(approvedUid)
           if (approvedUid == null) {
             chatRepo.stopSync()
             onCancelBackgroundNotifications()
             onStopAndClearChatHeads()
+            onStopKeepAlive()
             autoUpdateCheckedUid = null
             updateDownloadJob?.cancel()
             updateDownloadJob = null
@@ -230,6 +236,7 @@ class AppViewModel(
           } else {
             chatRepo.startSyncForUser(approvedUid, backgroundSyncScope ?: viewModelScope)
             onScheduleBackgroundNotifications(approvedUid)
+            onStartKeepAlive(approvedUid)
             if (autoUpdateCheckedUid != approvedUid) {
               autoUpdateCheckedUid = approvedUid
               checkForUpdates(manual = false)
@@ -432,7 +439,7 @@ class AppViewModel(
       )
     }
 
-  private val chatHeadsPrefsFlow: Flow<Pair<Boolean, Boolean>> =
+  private val chatHeadsPrefsFlow: Flow<Triple<Boolean, Boolean, Boolean>> =
     gateFlow
       .map { (it as? AccountGateState.Approved)?.profile?.uid }
       .distinctUntilChanged()
@@ -440,7 +447,8 @@ class AppViewModel(
         combine(
           prefsRepo.observeChatHeadsEnabled(uid),
           prefsRepo.observeChatHeadsShowName(uid),
-        ) { enabled, showName -> enabled to showName }
+          prefsRepo.observeKeepConnectedEnabled(uid),
+        ) { enabled, showName, keepConnected -> Triple(enabled, showName, keepConnected) }
       }
 
   val uiState: StateFlow<AppUiState> =
@@ -482,6 +490,7 @@ class AppViewModel(
           backupState = aux.backupState,
           chatHeadsEnabled = chatHeads.first,
           chatHeadsShowName = chatHeads.second,
+          keepConnectedEnabled = chatHeads.third,
         )
       }
       .stateIn(viewModelScope, SharingStarted.Lazily, AppUiState())
@@ -735,6 +744,18 @@ class AppViewModel(
     viewModelScope.launch { prefsRepo.setChatHeadsShowName(uid, showName) }
   }
 
+  fun setKeepConnectedEnabled(enabled: Boolean) {
+    val uid = (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid ?: return
+    viewModelScope.launch {
+      prefsRepo.setKeepConnectedEnabled(uid, enabled)
+      if (enabled) {
+        onStartKeepAlive(uid)
+      } else {
+        onStopKeepAlive()
+      }
+    }
+  }
+
   fun handleOpenConversationIntent(peerUid: String, peerName: String?) {
     val trimmedUid = peerUid.trim()
     if (trimmedUid.isBlank()) return
@@ -751,6 +772,8 @@ class AppViewModel(
         feedback.value = FeedbackState()
         onCancelBackgroundNotifications()
         onStopAndClearChatHeads()
+        onStopKeepAlive()
+        onApprovedUidChanged(null)
         if (!currentUid.isNullOrBlank()) {
           runCatching { prefsRepo.clearChatHeadPreferences(currentUid) }
         }
@@ -797,6 +820,8 @@ class AppViewModel(
     val currentUid = (uiState.value.gateState as? AccountGateState.Approved)?.profile?.uid
     onCancelBackgroundNotifications()
     onStopAndClearChatHeads()
+    onStopKeepAlive()
+    onApprovedUidChanged(null)
     pendingDeepLinkPeer.value = null
     chatRepo.stopSync()
     runAction {
@@ -1749,6 +1774,9 @@ class AppViewModel(
       onCancelBackgroundNotifications: () -> Unit = {},
       onDismissChatHeadForPeer: (String) -> Unit = {},
       onStopAndClearChatHeads: () -> Unit = {},
+      onStartKeepAlive: (String) -> Unit = {},
+      onStopKeepAlive: () -> Unit = {},
+      onApprovedUidChanged: (String?) -> Unit = {},
       backgroundSyncScope: CoroutineScope? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
@@ -1766,6 +1794,9 @@ class AppViewModel(
             onCancelBackgroundNotifications = onCancelBackgroundNotifications,
             onDismissChatHeadForPeer = onDismissChatHeadForPeer,
             onStopAndClearChatHeads = onStopAndClearChatHeads,
+            onStartKeepAlive = onStartKeepAlive,
+            onStopKeepAlive = onStopKeepAlive,
+            onApprovedUidChanged = onApprovedUidChanged,
             backgroundSyncScope = backgroundSyncScope,
           ) as T
         }

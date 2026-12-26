@@ -21,6 +21,7 @@
 -keep public class com.amka.ubayusuf.MainActivity
 -keep public class com.amka.ubayusuf.chatheads.ChatHeadService
 -keep public class com.amka.ubayusuf.chatheads.ChatHeadActionReceiver
+-keep public class com.amka.ubayusuf.notifications.ConnectionKeepAliveService
 -keep public class androidx.core.content.FileProvider { *; }
 
 # End-to-end encrypted wire payloads & local encrypted contact list (kotlinx.serialization JSON)

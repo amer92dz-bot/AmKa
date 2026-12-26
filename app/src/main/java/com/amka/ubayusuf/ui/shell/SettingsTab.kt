@@ -1,5 +1,8 @@
 package com.amka.ubayusuf.ui.shell
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Lock
@@ -41,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -58,6 +64,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.amka.ubayusuf.BuildConfig
 import com.amka.ubayusuf.R
 import com.amka.ubayusuf.chatheads.OverlayPermissionHelper
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.ThemeMode
 import com.amka.ubayusuf.data.auth.UsernamePolicy
@@ -101,11 +108,16 @@ fun SettingsTab(
   onSetChatHeadsEnabled: (Boolean) -> Unit = {},
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
   chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
+  keepConnectedEnabled: Boolean = true,
+  onSetKeepConnectedEnabled: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   var showDeleteDialog by remember { mutableStateOf(false) }
   var showUsernameDialog by remember { mutableStateOf(false) }
+  var showDiagnosticDialog by remember { mutableStateOf(false) }
+  var diagnosticStatusRes by remember { mutableStateOf<Int?>(null) }
+  val diagnosticEntries by DiagnosticLog.entries.collectAsState()
   var draftUsername by remember(profile.username) { mutableStateOf(profile.username.orEmpty()) }
   var usernameError by remember { mutableStateOf<String?>(null) }
   var notificationsEnabled by remember {
@@ -417,6 +429,30 @@ fun SettingsTab(
               modifier = Modifier.testTag("settings_notifications_test_status"),
             )
           }
+          HorizontalDivider()
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.settings_keep_connected_toggle),
+                style = MaterialTheme.typography.titleSmall,
+              )
+              Text(
+                text = stringResource(R.string.settings_keep_connected_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = keepConnectedEnabled,
+              enabled = !isBusy,
+              onCheckedChange = onSetKeepConnectedEnabled,
+              modifier = Modifier.testTag("settings_keep_connected_toggle"),
+            )
+          }
         }
       }
 
@@ -599,6 +635,143 @@ fun SettingsTab(
         onCancelRestore = onCancelRestore,
         onDismissStatus = onDismissBackupStatus,
       )
+
+      // Diagnostics Card (on-device ring log, no adb required)
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = MaterialTheme.shapes.large,
+        modifier = Modifier.fillMaxWidth().testTag("settings_diagnostics_card"),
+      ) {
+        Column(
+          modifier = Modifier.padding(16.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.BugReport,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = stringResource(R.string.settings_diagnostics_section),
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.primary,
+            )
+          }
+          Text(
+            text = stringResource(R.string.settings_diagnostics_desc),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            OutlinedButton(
+              onClick = { showDiagnosticDialog = true },
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("settings_diagnostics_view_button"),
+            ) {
+              Text(
+                text = stringResource(R.string.settings_diagnostics_view_btn),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+            OutlinedButton(
+              onClick = {
+                val text = DiagnosticLog.formatAsText()
+                val clipboard =
+                  context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AmKa Diagnostic Log", text))
+                diagnosticStatusRes = R.string.settings_diagnostics_copied
+              },
+              modifier =
+                Modifier.weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("settings_diagnostics_copy_button"),
+            ) {
+              Text(
+                text = stringResource(R.string.settings_diagnostics_copy_btn),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          TextButton(
+            onClick = {
+              DiagnosticLog.clear()
+              diagnosticStatusRes = R.string.settings_diagnostics_cleared
+            },
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("settings_diagnostics_clear_button"),
+          ) {
+            Text(stringResource(R.string.settings_diagnostics_clear_btn))
+          }
+          diagnosticStatusRes?.let { statusRes ->
+            Text(
+              text = stringResource(statusRes),
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier.testTag("settings_diagnostics_status"),
+            )
+          }
+        }
+      }
+
+      if (showDiagnosticDialog) {
+        val logText =
+          remember(diagnosticEntries) {
+            DiagnosticLog.formatAsText()
+          }
+        AmKaAlertDialog(
+          onDismissRequest = { showDiagnosticDialog = false },
+          title = { Text(stringResource(R.string.settings_diagnostics_dialog_title)) },
+          text = {
+            Column(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(max = 360.dp)
+                  .verticalScroll(rememberScrollState()),
+            ) {
+              Text(
+                text =
+                  logText.ifEmpty { stringResource(R.string.settings_diagnostics_empty) },
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                modifier = Modifier.testTag("settings_diagnostics_dialog_text"),
+              )
+            }
+          },
+          confirmButton = {
+            TextButton(
+              onClick = { showDiagnosticDialog = false },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+              Text(stringResource(R.string.settings_diagnostics_close_btn))
+            }
+          },
+          dismissButton = {
+            TextButton(
+              onClick = {
+                val clipboard =
+                  context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AmKa Diagnostic Log", logText))
+                diagnosticStatusRes = R.string.settings_diagnostics_copied
+              },
+              modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+              Text(stringResource(R.string.settings_diagnostics_copy_btn))
+            }
+          },
+        )
+      }
 
       // App Version & Self-Update
       Card(

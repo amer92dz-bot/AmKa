@@ -166,6 +166,8 @@ fun MainShellScreen(
   onSetChatHeadsEnabled: (Boolean) -> Unit = {},
   onSetChatHeadsShowName: (Boolean) -> Unit = {},
   chatHeadStartResult: com.amka.ubayusuf.chatheads.ChatHeadStartResult? = null,
+  keepConnectedEnabled: Boolean = true,
+  onSetKeepConnectedEnabled: (Boolean) -> Unit = {},
 ) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
@@ -526,6 +528,8 @@ fun MainShellScreen(
                 onSetChatHeadsEnabled = onSetChatHeadsEnabled,
                 onSetChatHeadsShowName = onSetChatHeadsShowName,
                 chatHeadStartResult = chatHeadStartResult,
+                keepConnectedEnabled = keepConnectedEnabled,
+                onSetKeepConnectedEnabled = onSetKeepConnectedEnabled,
               )
             }
           }

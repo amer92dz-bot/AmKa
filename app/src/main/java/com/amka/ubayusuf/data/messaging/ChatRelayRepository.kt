@@ -12,6 +12,7 @@ import com.amka.ubayusuf.core.crypto.SignalMessagingEngine
 import com.amka.ubayusuf.core.crypto.SqlCipherSignalProtocolStore
 import com.amka.ubayusuf.core.crypto.WireAttachmentMetadata
 import com.amka.ubayusuf.core.crypto.WireMessageEnvelope
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import com.amka.ubayusuf.core.firebase.AmKaResult
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.firebase.OperationType
@@ -37,11 +38,13 @@ import com.google.firebase.firestore.ListenerRegistration
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
@@ -757,6 +760,7 @@ class ChatRelayRepository(
   private val onBackgroundInboundMessage: (
     (selfUid: String, peerUid: String, peerName: String, messageId: String, isMessageRequest: Boolean) -> Unit
   )? = null,
+  private val onRelayItemsArrived: ((selfUid: String, items: List<InboundRelayItem>) -> Unit)? = null,
 ) {
   private val cryptoMutex = Mutex()
   private val listenerRegsLock = Any()
@@ -1578,6 +1582,10 @@ class ChatRelayRepository(
           synchronized(listenerRegsLock) {
             if (isRelay) relayReg = currentReg else ackReg = currentReg
           }
+          DiagnosticLog.log(
+            DiagnosticLog.TAG_LISTENER_ATTACHED,
+            if (isRelay) "inbox" else "acks",
+          )
           val error = errorChannel.receive()
           consecutiveFailures++
           markListenerDegraded(isRelay = isRelay, error = error)
@@ -1609,9 +1617,14 @@ class ChatRelayRepository(
     if (syncUid == uid && syncScopeJob?.isActive == true && listenersHealthy) return
     stopSync()
     syncUid = uid
-    val job = Job()
+    val job = SupervisorJob()
     syncScopeJob = job
-    val childScope = CoroutineScope(scope.coroutineContext + job + Dispatchers.IO)
+    val exceptionHandler =
+      CoroutineExceptionHandler { _, throwable ->
+        Log.w("AmKaRelay", "Uncaught sync child error", throwable)
+        DiagnosticLog.log(DiagnosticLog.TAG_SYNC_ERR, throwable::class.java.simpleName)
+      }
+    val childScope = CoroutineScope(scope.coroutineContext + job + Dispatchers.IO + exceptionHandler)
 
     relayListenerHealthy = true
     ackListenerHealthy = true
@@ -1625,9 +1638,24 @@ class ChatRelayRepository(
             onItems = { items ->
               onHealthy()
               if (items.isEmpty()) return@observeReadyRelayInbox
+              DiagnosticLog.log(DiagnosticLog.TAG_ITEMS_ARRIVED, "count=${items.size}")
+              runCatching { onRelayItemsArrived?.invoke(uid, items) }
+                .onFailure { err ->
+                  Log.w("AmKaRelay", "onRelayItemsArrived failed: ${err::class.java.simpleName}")
+                }
               childScope.launch {
                 for (item in items) {
-                  processInboundRelayItem(uid, item)
+                  try {
+                    processInboundRelayItem(uid, item)
+                  } catch (ce: CancellationException) {
+                    throw ce
+                  } catch (e: Exception) {
+                    Log.w("AmKaRelay", "Failed processing inbound item ${item.docId}", e)
+                    DiagnosticLog.log(
+                      DiagnosticLog.TAG_PROCESS_RESULT,
+                      "err:${e::class.java.simpleName}",
+                    )
+                  }
                 }
               }
             },
@@ -1643,7 +1671,17 @@ class ChatRelayRepository(
               onHealthy()
               if (acks.isEmpty()) return@observeDeliveryAcks
               childScope.launch {
-                processInboundAcks(uid, acks)
+                try {
+                  processInboundAcks(uid, acks)
+                } catch (ce: CancellationException) {
+                  throw ce
+                } catch (e: Exception) {
+                  Log.w("AmKaRelay", "Failed processing inbound acks", e)
+                  DiagnosticLog.log(
+                    DiagnosticLog.TAG_SYNC_ERR,
+                    "ack:${e::class.java.simpleName}",
+                  )
+                }
               }
             },
             onError = onFailure,
@@ -1656,8 +1694,14 @@ class ChatRelayRepository(
       runCatching { reconcileStuckSendingMessages(uid, staleThresholdMs = 0L) }
       runCatching { cleanupExpiredMessages(uid, includeOrphanSweep = true) }
       if (remotePort.isAvailable) {
-        retryPendingInboundItems(uid, respectBackoff = false)
-        replenishPreKeysIfNeeded(uid)
+        runCatching { retryPendingInboundItems(uid, respectBackoff = false) }
+          .onFailure { err ->
+            Log.w("AmKaRelay", "Initial retryPendingInboundItems failed", err)
+          }
+        runCatching { replenishPreKeysIfNeeded(uid) }
+          .onFailure { err ->
+            Log.w("AmKaRelay", "Initial replenishPreKeysIfNeeded failed", err)
+          }
       }
       var tickCount = 0
       while (true) {
@@ -1667,9 +1711,15 @@ class ChatRelayRepository(
         runCatching { reconcileStuckSendingMessages(uid, staleThresholdMs = SENDING_STALE_TIMEOUT_MS) }
         runCatching { cleanupExpiredMessages(uid, includeOrphanSweep = runOrphanSweep) }
         if (remotePort.isAvailable) {
-          retryPendingInboundItems(uid, respectBackoff = true)
+          runCatching { retryPendingInboundItems(uid, respectBackoff = true) }
+            .onFailure { err ->
+              Log.w("AmKaRelay", "Periodic retryPendingInboundItems failed", err)
+            }
           if (tickCount % PREKEY_REPLENISH_EVERY_N_TICKS == 0) {
-            replenishPreKeysIfNeeded(uid)
+            runCatching { replenishPreKeysIfNeeded(uid) }
+              .onFailure { err ->
+                Log.w("AmKaRelay", "Periodic replenishPreKeysIfNeeded failed", err)
+              }
           }
         }
       }
@@ -1907,6 +1957,7 @@ class ChatRelayRepository(
                   throw ce
                 } catch (retryError: Exception) {
                   Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId after auto-trust: ${retryError.message}")
+                  DiagnosticLog.log(DiagnosticLog.TAG_PROCESS_RESULT, "decrypt_retry_fail:${retryError::class.java.simpleName}")
                   return@withLock InboundDecryptionOutcome.IgnoredOrFailed
                 }
               } catch (_: DuplicateMessageException) {
@@ -1916,11 +1967,13 @@ class ChatRelayRepository(
                 }
                 // Only delete relay doc if pending_inbound has nothing awaiting completion.
                 runCatching { remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount) }
+                DiagnosticLog.log(DiagnosticLog.TAG_PROCESS_RESULT, "duplicate")
                 return@withLock InboundDecryptionOutcome.IgnoredOrFailed
               } catch (ce: CancellationException) {
                 throw ce
               } catch (e: Exception) {
                 Log.w("AmKaRelay", "Failed decrypting inbound relay message $messageId: ${e.message}")
+                DiagnosticLog.log(DiagnosticLog.TAG_PROCESS_RESULT, "decrypt_fail:${e::class.java.simpleName}")
                 return@withLock InboundDecryptionOutcome.IgnoredOrFailed
               }
 
@@ -2019,20 +2072,28 @@ class ChatRelayRepository(
 
         when (outcome) {
           is InboundDecryptionOutcome.StagedChat -> {
-            finalizePendingInboundItem(
-              selfUid = selfUid,
-              localDb = localDb,
-              pending = outcome.pending,
-              relayDocIdOverride = item.docId,
+            val finalized =
+              finalizePendingInboundItem(
+                selfUid = selfUid,
+                localDb = localDb,
+                pending = outcome.pending,
+                relayDocIdOverride = item.docId,
+              )
+            DiagnosticLog.log(
+              DiagnosticLog.TAG_PROCESS_RESULT,
+              if (finalized) "ok" else "finalize_deferred",
             )
             // Replenish / retry pending OTK uploads outside cryptoMutex after inbound consumption.
-            replenishPreKeysIfNeeded(selfUid)
+            runCatching { replenishPreKeysIfNeeded(selfUid) }
+              .onFailure { Log.w("AmKaRelay", "replenishPreKeysIfNeeded failed after inbound", it) }
           }
           InboundDecryptionOutcome.ConsumedControlOrDeclined -> {
+            DiagnosticLog.log(DiagnosticLog.TAG_PROCESS_RESULT, "control_or_declined")
             runCatching {
               remotePort.deleteRelayMessage(selfUid, item.docId, item.chunkCount)
             }
-            replenishPreKeysIfNeeded(selfUid)
+            runCatching { replenishPreKeysIfNeeded(selfUid) }
+              .onFailure { Log.w("AmKaRelay", "replenishPreKeysIfNeeded failed after control", it) }
           }
           InboundDecryptionOutcome.IgnoredOrFailed -> Unit
         }

@@ -81,8 +81,16 @@ class ChatHeadService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val controller = (application as? AmKaApplication)?.container?.chatHeadController
+    val currentBubbles = controller?.bubbles?.value.orEmpty()
+    // Always call startForeground first before any early stop so Android 12+ never
+    // throws ForegroundServiceDidNotStartInTimeException.
+    if (!startForegroundSafely(currentBubbles.size.coerceAtLeast(1))) {
+      shutdownGracefully()
+      return START_NOT_STICKY
+    }
+
     if (controller == null) {
-      stopSelf()
+      shutdownGracefully()
       return START_NOT_STICKY
     }
 
@@ -98,16 +106,11 @@ class ChatHeadService : Service() {
       return START_NOT_STICKY
     }
 
-    val currentBubbles = controller.bubbles.value
     if (currentBubbles.isEmpty()) {
       shutdownGracefully()
       return START_NOT_STICKY
     }
 
-    if (!startForegroundSafely(currentBubbles.size)) {
-      shutdownGracefully()
-      return START_NOT_STICKY
-    }
     syncBubblesOnMain(currentBubbles)
     return START_NOT_STICKY
   }

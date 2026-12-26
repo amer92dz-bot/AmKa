@@ -17,10 +17,13 @@ import com.amka.ubayusuf.MainActivity
 import com.amka.ubayusuf.R
 import com.amka.ubayusuf.chatheads.ChatHeadActionReceiver
 import com.amka.ubayusuf.chatheads.ChatHeadConstants
+import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 
 object InboundNotificationHelper {
   private const val TAG = "AmKaNotifications"
-  const val CHANNEL_ID_MESSAGES = "messages"
+  const val LEGACY_CHANNEL_ID_MESSAGES = "messages"
+  const val CHANNEL_ID_MESSAGES = "messages_v2"
+  const val CHANNEL_ID_CONNECTION = ConnectionKeepAliveService.CHANNEL_ID_CONNECTION
   const val NOTIFICATION_ID_INBOUND = 4101
   const val NOTIFICATION_ID_TEST = 4103
   const val WORK_TAG_INBOUND = "amka_inbound_notifications"
@@ -34,11 +37,13 @@ object InboundNotificationHelper {
       NotificationChannel(
         CHANNEL_ID_MESSAGES,
         context.getString(R.string.notif_channel_messages_name),
-        NotificationManager.IMPORTANCE_DEFAULT,
+        NotificationManager.IMPORTANCE_HIGH,
       ).apply {
         description = context.getString(R.string.notif_channel_messages_desc)
+        lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
       }
     manager.createNotificationChannel(channel)
+    runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_MESSAGES) }
   }
 
   fun ensureChatHeadsNotificationChannel(context: Context) {
@@ -54,6 +59,10 @@ object InboundNotificationHelper {
         setShowBadge(false)
       }
     manager.createNotificationChannel(channel)
+  }
+
+  fun ensureConnectionNotificationChannel(context: Context) {
+    ConnectionKeepAliveService.ensureChannel(context)
   }
 
   fun hasPostNotificationsPermission(context: Context): Boolean {
@@ -93,10 +102,14 @@ object InboundNotificationHelper {
     bubbleIsGeneric: Boolean = bubblePeerUid.isNullOrBlank(),
     notificationId: Int = NOTIFICATION_ID_INBOUND,
   ): Boolean {
-    if (unseenCount <= 0) return false
+    if (unseenCount <= 0) {
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "count_zero")
+      return false
+    }
     ensureMessageNotificationChannel(context)
     if (!hasPostNotificationsPermission(context)) {
       Log.w(TAG, "Skipping notification: POST_NOTIFICATIONS permission denied")
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "permission_denied")
       return false
     }
     val appEnabled =
@@ -104,10 +117,12 @@ object InboundNotificationHelper {
         .getOrDefault(false)
     if (!appEnabled) {
       Log.w(TAG, "Skipping notification: app notifications disabled in system settings")
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "app_disabled")
       return false
     }
     if (!isMessageChannelEnabled(context)) {
       Log.w(TAG, "Skipping notification: '$CHANNEL_ID_MESSAGES' channel importance is NONE")
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "channel_disabled")
       return false
     }
 
@@ -146,8 +161,9 @@ object InboundNotificationHelper {
         .setContentTitle(title)
         .setContentText(body)
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)
 
@@ -176,9 +192,14 @@ object InboundNotificationHelper {
 
     return try {
       NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+      DiagnosticLog.log(
+        DiagnosticLog.TAG_NOTIFY_OK,
+        "id=$notificationId ch=$CHANNEL_ID_MESSAGES n=$unseenCount req=$requestCount",
+      )
       true
     } catch (e: Exception) {
       Log.w(TAG, "Failed to post notification id=$notificationId: ${e.message}", e)
+      DiagnosticLog.log(DiagnosticLog.TAG_NOTIFY_SKIPPED, "err:${e::class.java.simpleName}")
       false
     }
   }
