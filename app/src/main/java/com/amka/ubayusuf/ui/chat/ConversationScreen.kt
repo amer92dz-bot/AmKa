@@ -1141,7 +1141,7 @@ private fun ComposerAttachmentPreviewCard(
 }
 
 @Composable
-private fun MessageBubble(
+internal fun MessageBubble(
   message: MessageEntity,
   isMine: Boolean,
   onPreviewImage: () -> Unit = {},

@@ -22,6 +22,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -30,21 +31,35 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.setViewTreeLifecycleOwner
+import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.transform.CircleCropTransformation
 import com.amka.ubayusuf.AmKaApplication
 import com.amka.ubayusuf.MainActivity
 import com.amka.ubayusuf.R
+import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.core.preferences.UserPreferences
 import com.amka.ubayusuf.notifications.InboundNotificationHelper
+import com.amka.ubayusuf.ui.theme.AmKaTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -59,21 +74,59 @@ class ChatHeadService : Service() {
   private var isDismissTargetVisible = false
   private var isForegroundStarted = false
 
+  private var overlayRootView: View? = null
+  private var overlayParams: WindowManager.LayoutParams? = null
+  private var overlayLifecycleOwner: OverlayLifecycleOwner? = null
+  private var overlayCoordinator: ChatOverlayCoordinator? = null
+  private val isOverlayVisible = MutableStateFlow(false)
+
   private data class BubbleEntry(
     val bubble: ChatHeadBubble,
     val view: View,
     val params: WindowManager.LayoutParams,
   )
 
+  private class BackInterceptFrameLayout(
+    context: android.content.Context,
+    private val onBackPressed: () -> Unit,
+  ) : FrameLayout(context) {
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+      if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+        onBackPressed()
+        return true
+      }
+      return super.dispatchKeyEvent(event)
+    }
+  }
+
   override fun onCreate() {
     super.onCreate()
     windowManager = getSystemService(WindowManager::class.java)
     InboundNotificationHelper.ensureChatHeadsNotificationChannel(this)
-    val controller = (application as? AmKaApplication)?.container?.chatHeadController
-    if (controller != null) {
+    val container = (application as? AmKaApplication)?.container
+    val controller = container?.chatHeadController
+    if (container != null && controller != null) {
+      overlayCoordinator =
+        ChatOverlayCoordinator(
+          chatRepo = container.chatRelayRepository,
+          prefsRepo = container.preferencesRepository,
+          authRepo = container.authAndAccountRepository,
+          selfUidProvider = { container.currentApprovedUid },
+          selfDeviceIdProvider = { container.currentActiveDeviceId },
+          overlayState = controller.activeOverlay,
+          isOverlayVisible = isOverlayVisible,
+          scope = serviceScope,
+          onRequestActionClosed = { controller.closeOverlay(removeBubble = true) },
+        ).also { it.start() }
+
       serviceScope.launch {
         controller.bubbles.collectLatest { list ->
           syncBubblesOnMain(list)
+        }
+      }
+      serviceScope.launch {
+        controller.activeOverlay.collectLatest { overlay ->
+          syncOverlayWindowOnMain(overlay)
         }
       }
     }
@@ -82,9 +135,11 @@ class ChatHeadService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     val controller = (application as? AmKaApplication)?.container?.chatHeadController
     val currentBubbles = controller?.bubbles?.value.orEmpty()
+    val currentOverlay = controller?.activeOverlay?.value
+    val activeCount = currentBubbles.size + if (currentOverlay != null) 1 else 0
     // Always call startForeground first before any early stop so Android 12+ never
     // throws ForegroundServiceDidNotStartInTimeException.
-    if (!startForegroundSafely(currentBubbles.size.coerceAtLeast(1))) {
+    if (!startForegroundSafely(activeCount.coerceAtLeast(1))) {
       shutdownGracefully()
       return START_NOT_STICKY
     }
@@ -106,18 +161,21 @@ class ChatHeadService : Service() {
       return START_NOT_STICKY
     }
 
-    if (currentBubbles.isEmpty()) {
+    if (currentBubbles.isEmpty() && currentOverlay == null) {
       shutdownGracefully()
       return START_NOT_STICKY
     }
 
     syncBubblesOnMain(currentBubbles)
+    syncOverlayWindowOnMain(currentOverlay)
     return START_NOT_STICKY
   }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onDestroy() {
+    overlayCoordinator?.stop()
+    overlayCoordinator = null
     serviceScope.cancel()
     removeAllOverlayViewsOnMain()
     if (isForegroundStarted) {
@@ -212,7 +270,8 @@ class ChatHeadService : Service() {
         shutdownGracefully()
         return@post
       }
-      if (bubbles.isEmpty()) {
+      val controller = (application as? AmKaApplication)?.container?.chatHeadController
+      if (bubbles.isEmpty() && controller?.activeOverlay?.value == null) {
         shutdownGracefully()
         return@post
       }
@@ -259,8 +318,9 @@ class ChatHeadService : Service() {
         }
       }
 
-      if (isForegroundStarted) {
-        startForegroundSafely(bubbleViews.size.coerceAtLeast(1))
+      val activeCount = bubbleViews.size + if (overlayRootView != null) 1 else 0
+      if (isForegroundStarted && activeCount > 0) {
+        startForegroundSafely(activeCount)
       }
     }
   }
@@ -597,22 +657,188 @@ class ChatHeadService : Service() {
     return abs(rawX - targetCenterX) <= threshold && abs(rawY - targetCenterY) <= threshold
   }
 
-  private fun openConversationFromBubble(bubble: ChatHeadBubble) {
-    val intent =
-      Intent(this, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        if (!bubble.isGeneric && !bubble.peerUid.isNullOrBlank()) {
-          putExtra(ChatHeadConstants.EXTRA_OPEN_PEER_UID, bubble.peerUid)
-          bubble.displayName?.takeIf { it.isNotBlank() }?.let {
-            putExtra(ChatHeadConstants.EXTRA_OPEN_PEER_NAME, it)
+  private fun syncOverlayWindowOnMain(overlay: ActiveOverlayState?) {
+    mainHandler.post {
+      val container = (application as? AmKaApplication)?.container
+      val controller = container?.chatHeadController
+      if (!OverlayPermissionHelper.canDrawOverlays(this)) {
+        controller?.clearAllAndStop()
+        shutdownGracefully()
+        return@post
+      }
+
+      if (overlay == null) {
+        removeOverlayWindowOnMain()
+        if (controller?.bubbles?.value.isNullOrEmpty()) {
+          shutdownGracefully()
+        }
+        return@post
+      }
+
+      if (overlayRootView != null) {
+        isOverlayVisible.value = true
+        return@post
+      }
+
+      val wm = windowManager ?: return@post
+      val coordinator = overlayCoordinator ?: return@post
+      if (container == null || controller == null) return@post
+
+      val params = createOverlayWindowParams()
+      val lifecycleOwner = OverlayLifecycleOwner()
+      val appCtx = applicationContext
+
+      val root =
+        BackInterceptFrameLayout(
+          context = appCtx,
+          onBackPressed = { controller.minimizeOverlay() },
+        )
+
+      val composeView =
+        ComposeView(appCtx).apply {
+          setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+          setContent {
+            val prefs by
+              container.preferencesRepository.preferences.collectAsStateWithLifecycle(
+                initialValue = UserPreferences()
+              )
+            val uiState by coordinator.uiState.collectAsStateWithLifecycle()
+            LocalizedLayoutProvider(appLanguage = prefs.language) { localeState ->
+              AmKaTheme(
+                themeMode = prefs.themeMode,
+                isArabic = localeState.isArabic,
+              ) {
+                CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
+                  ChatOverlayContent(
+                    uiState = uiState,
+                    onMinimize = { controller.minimizeOverlay() },
+                    onClose = { controller.closeOverlay(removeBubble = true) },
+                    onSendMessage = { text -> coordinator.sendMessage(text) },
+                    onDraftChanged = { text -> coordinator.onDraftChanged(text) },
+                    onAcceptRequest = { coordinator.acceptRequest() },
+                    onDeclineRequest = { coordinator.declineRequest() },
+                    onBlockRequest = { coordinator.blockRequest() },
+                    onHeaderDrag = { dx, dy -> dragOverlayWindowBy(dx, dy) },
+                    onClearError = { coordinator.clearError() },
+                  )
+                }
+              }
+            }
           }
         }
+
+      root.addView(
+        composeView,
+        FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.MATCH_PARENT,
+          FrameLayout.LayoutParams.MATCH_PARENT,
+        ),
+      )
+
+      lifecycleOwner.onCreate()
+      root.setViewTreeLifecycleOwner(lifecycleOwner)
+      root.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+      root.setViewTreeViewModelStoreOwner(lifecycleOwner)
+      composeView.setViewTreeLifecycleOwner(lifecycleOwner)
+      composeView.setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+      composeView.setViewTreeViewModelStoreOwner(lifecycleOwner)
+
+      val added =
+        runCatching {
+          wm.addView(root, params)
+          true
+        }.getOrDefault(false)
+      if (added) {
+        lifecycleOwner.onResume()
+        overlayRootView = root
+        overlayParams = params
+        overlayLifecycleOwner = lifecycleOwner
+        isOverlayVisible.value = true
+        val activeCount = bubbleViews.size + 1
+        if (isForegroundStarted) {
+          startForegroundSafely(activeCount)
+        }
+      } else {
+        lifecycleOwner.onDestroy()
+        isOverlayVisible.value = false
+        controller.clearAllAndStop()
+        shutdownGracefully()
       }
-    runCatching { startActivity(intent) }
-    (application as? AmKaApplication)?.container?.chatHeadController?.dismissBubble(bubble.id)
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun createOverlayWindowParams(): WindowManager.LayoutParams {
+    val metrics = resources.displayMetrics
+    val horizontalMargin = dp(12)
+    val widthPx = (metrics.widthPixels - horizontalMargin * 2).coerceAtMost(dp(360)).coerceAtLeast(dp(260))
+    val heightPx = (metrics.heightPixels * 0.65f).roundToInt().coerceAtMost(dp(500)).coerceAtLeast(dp(320))
+    val type =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+      } else {
+        WindowManager.LayoutParams.TYPE_PHONE
+      }
+    return WindowManager.LayoutParams(
+      widthPx,
+      heightPx,
+      type,
+      // Omit FLAG_NOT_FOCUSABLE so the composer TextField can receive focus and show the IME.
+      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+      PixelFormat.TRANSLUCENT,
+    ).apply {
+      gravity = Gravity.TOP or Gravity.START
+      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+      x = ((metrics.widthPixels - widthPx) / 2).coerceAtLeast(dp(4))
+      y = dp(72).coerceAtMost((metrics.heightPixels - heightPx - dp(24)).coerceAtLeast(dp(24)))
+    }
+  }
+
+  private fun dragOverlayWindowBy(dx: Float, dy: Float) {
+    val wm = windowManager ?: return
+    val root = overlayRootView ?: return
+    val params = overlayParams ?: return
+    val metrics = resources.displayMetrics
+    val maxX = (metrics.widthPixels - params.width - dp(4)).coerceAtLeast(dp(4))
+    val maxY = (metrics.heightPixels - params.height - dp(24)).coerceAtLeast(dp(24))
+    params.x = (params.x + dx.roundToInt()).coerceIn(dp(4), maxX)
+    params.y = (params.y + dy.roundToInt()).coerceIn(dp(24), maxY)
+    runCatching { wm.updateViewLayout(root, params) }
+  }
+
+  private fun removeOverlayWindowOnMain() {
+    isOverlayVisible.value = false
+    overlayCoordinator?.clearTypingIndicator()
+    val wm = windowManager
+    val root = overlayRootView
+    overlayRootView = null
+    overlayParams = null
+    if (root != null && wm != null) {
+      runCatching { wm.removeView(root) }
+    }
+    overlayLifecycleOwner?.onDestroy()
+    overlayLifecycleOwner = null
+  }
+
+  private fun openConversationFromBubble(bubble: ChatHeadBubble) {
+    val controller = (application as? AmKaApplication)?.container?.chatHeadController
+    val opened = controller?.openOverlay(bubble) == true
+    if (opened) {
+      return
+    }
+    // Generic bubbles have no specific peerUid, so fall back to launching the main app list.
+    if (bubble.isGeneric || bubble.peerUid.isNullOrBlank()) {
+      val intent =
+        Intent(this, MainActivity::class.java).apply {
+          flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+      runCatching { startActivity(intent) }
+      controller?.dismissBubble(bubble.id)
+    }
   }
 
   private fun removeAllOverlayViewsOnMain() {
+    removeOverlayWindowOnMain()
     val wm = windowManager ?: return
     bubbleViews.values.forEach { entry ->
       runCatching { wm.removeView(entry.view) }

@@ -8,6 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -22,7 +24,8 @@ import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 object InboundNotificationHelper {
   private const val TAG = "AmKaNotifications"
   const val LEGACY_CHANNEL_ID_MESSAGES = "messages"
-  const val CHANNEL_ID_MESSAGES = "messages_v2"
+  const val LEGACY_CHANNEL_ID_MESSAGES_V2 = "messages_v2"
+  const val CHANNEL_ID_MESSAGES = "messages_v3"
   const val CHANNEL_ID_CONNECTION = ConnectionKeepAliveService.CHANNEL_ID_CONNECTION
   const val NOTIFICATION_ID_INBOUND = 4101
   const val NOTIFICATION_ID_TEST = 4103
@@ -30,9 +33,18 @@ object InboundNotificationHelper {
   const val KEY_EXPECTED_UID = "expected_uid"
   const val MAX_INBOX_QUERY_LIMIT = 20
 
+  fun messageSoundUri(context: Context): Uri =
+    Uri.parse("android.resource://${context.packageName}/${R.raw.amka_message}")
+
   fun ensureMessageNotificationChannel(context: Context) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    val soundUri = messageSoundUri(context)
+    val audioAttributes =
+      AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
     val channel =
       NotificationChannel(
         CHANNEL_ID_MESSAGES,
@@ -41,9 +53,11 @@ object InboundNotificationHelper {
       ).apply {
         description = context.getString(R.string.notif_channel_messages_desc)
         lockscreenVisibility = android.app.Notification.VISIBILITY_PRIVATE
+        setSound(soundUri, audioAttributes)
       }
     manager.createNotificationChannel(channel)
     runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_MESSAGES) }
+    runCatching { manager.deleteNotificationChannel(LEGACY_CHANNEL_ID_MESSAGES_V2) }
   }
 
   fun ensureChatHeadsNotificationChannel(context: Context) {
@@ -163,6 +177,7 @@ object InboundNotificationHelper {
         .setCategory(NotificationCompat.CATEGORY_MESSAGE)
         .setPriority(NotificationCompat.PRIORITY_HIGH)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+        .setSound(messageSoundUri(context))
         .setOnlyAlertOnce(true)
         .setAutoCancel(true)
         .setContentIntent(pendingIntent)

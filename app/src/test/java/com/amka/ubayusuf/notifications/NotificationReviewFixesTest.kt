@@ -112,25 +112,35 @@ class NotificationReviewFixesTest {
     dataStoreScope.cancel()
   }
 
-  // --- Fix E: High-importance messages_v2 channel & legacy deletion ---
+  // --- Fix E + Custom Sound: High-importance messages_v3 channel & legacy deletion ---
 
   @Test
-  fun `fix E - ensureMessageNotificationChannel creates messages_v2 HIGH and deletes legacy messages`() {
+  fun `fix E - ensureMessageNotificationChannel creates messages_v3 HIGH with custom sound and deletes legacy channels`() {
     notificationManager.createNotificationChannel(
       NotificationChannel(
         InboundNotificationHelper.LEGACY_CHANNEL_ID_MESSAGES,
-        "Legacy",
+        "Legacy v1",
         NotificationManager.IMPORTANCE_DEFAULT,
       )
     )
+    notificationManager.createNotificationChannel(
+      NotificationChannel(
+        InboundNotificationHelper.LEGACY_CHANNEL_ID_MESSAGES_V2,
+        "Legacy v2",
+        NotificationManager.IMPORTANCE_HIGH,
+      )
+    )
     assertNotNull(notificationManager.getNotificationChannel("messages"))
+    assertNotNull(notificationManager.getNotificationChannel("messages_v2"))
 
     InboundNotificationHelper.ensureMessageNotificationChannel(app)
 
     assertNull(notificationManager.getNotificationChannel("messages"))
-    val channel = notificationManager.getNotificationChannel("messages_v2")
+    assertNull(notificationManager.getNotificationChannel("messages_v2"))
+    val channel = notificationManager.getNotificationChannel("messages_v3")
     assertNotNull(channel)
     assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+    assertEquals(InboundNotificationHelper.messageSoundUri(app), channel.sound)
 
     val posted =
       InboundNotificationHelper.postGenericInboundNotification(
@@ -140,7 +150,7 @@ class NotificationReviewFixesTest {
       )
     assertTrue(posted)
     val notif = Shadows.shadowOf(notificationManager).allNotifications.single()
-    assertEquals("messages_v2", notif.channelId)
+    assertEquals("messages_v3", notif.channelId)
     assertTrue((notif.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
   }
 
@@ -248,7 +258,7 @@ class NotificationReviewFixesTest {
         assertEquals(2, arrivedBatches.size)
         val posted = Shadows.shadowOf(notificationManager).allNotifications
         assertEquals(1, posted.size)
-        assertEquals("messages_v2", posted.single().channelId)
+        assertEquals("messages_v3", posted.single().channelId)
         assertTrue("msg_arrive_2" in prefsRepo.getNotifiedRelayIds("uid_bob"))
         val tags = DiagnosticLog.snapshot().map { it.tag }
         assertTrue(DiagnosticLog.TAG_LISTENER_ATTACHED in tags)

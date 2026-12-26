@@ -340,4 +340,9 @@
     <string name="settings_diagnostics_copied">تم نسخ سجل التشخيص.</string>
     <string name="settings_diagnostics_cleared">تم مسح سجل التشخيص.</string>
     <string name="settings_diagnostics_close_btn">إغلاق</string>
+
+    <!-- Floating Conversation Overlay -->
+    <string name="chat_overlay_minimize_desc">تصغير نافذة الدردشة</string>
+    <string name="chat_overlay_close_desc">إغلاق نافذة الدردشة</string>
+    <string name="chat_overlay_drag_desc">اسحب لتحريك نافذة الدردشة</string>
 </resources>

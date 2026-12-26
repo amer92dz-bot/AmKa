@@ -1,0 +1,332 @@
+package com.amka.ubayusuf.chatheads
+
+import com.amka.ubayusuf.core.firebase.AmKaResult
+import com.amka.ubayusuf.core.preferences.LocalContact
+import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
+import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
+import com.amka.ubayusuf.data.local.ConversationEntity
+import com.amka.ubayusuf.data.local.MessageEntity
+import com.amka.ubayusuf.data.messaging.ChatRelayRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ChatOverlayUiState(
+  val selfUid: String = "",
+  val peerUid: String = "",
+  val peerName: String = "",
+  val peerPhotoUrl: String? = null,
+  val conversationId: String = "",
+  val conversation: ConversationEntity? = null,
+  val messages: List<MessageEntity> = emptyList(),
+  val isPeerTyping: Boolean = false,
+  val isIncomingRequest: Boolean = false,
+  val isOutgoingPending: Boolean = false,
+  val isBusy: Boolean = false,
+  val errorMessage: String? = null,
+)
+
+/**
+ * Coordinates the floating overlay conversation window using the existing encrypted
+ * [ChatRelayRepository], [UserPreferencesRepository], and optional [AuthAndAccountRepository].
+ * Contains no cryptography logic and never logs message plaintext.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatOverlayCoordinator(
+  private val chatRepo: ChatRelayRepository,
+  private val prefsRepo: UserPreferencesRepository,
+  private val authRepo: AuthAndAccountRepository? = null,
+  private val selfUidProvider: () -> String?,
+  private val selfDeviceIdProvider: () -> String,
+  private val overlayState: StateFlow<ActiveOverlayState?>,
+  private val isOverlayVisible: StateFlow<Boolean>,
+  private val scope: CoroutineScope,
+  private val onRequestActionClosed: () -> Unit = {},
+) {
+  private val _uiState = MutableStateFlow(ChatOverlayUiState())
+  val uiState: StateFlow<ChatOverlayUiState> = _uiState.asStateFlow()
+
+  private var observeJob: Job? = null
+  private var typingClearJob: Job? = null
+  private var lastTypingSentAtMs: Long = 0L
+  private var activeTypingConvId: String? = null
+  private var activeTypingPeerUid: String? = null
+
+  fun start() {
+    if (observeJob != null) return
+    observeJob =
+      scope.launch {
+        combine(overlayState, isOverlayVisible) { overlay, visible -> overlay to visible }
+          .flatMapLatest { (overlay, visible) ->
+            val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() }
+            if (overlay == null || selfUid == null) {
+              clearTypingIndicator()
+              flowOf(ChatOverlayUiState())
+            } else {
+              val conversationId = ConversationEntity.canonicalConversationId(selfUid, overlay.peerUid)
+              scope.launch {
+                runCatching {
+                  chatRepo.openConversation(selfUid, overlay.peerUid, overlay.peerName)
+                }
+              }
+              combine(
+                chatRepo.observeConversation(selfUid, conversationId).onStart { emit(null) },
+                chatRepo.observeMessages(selfUid, conversationId).onStart { emit(emptyList()) },
+                chatRepo.observePeerTyping(selfUid, overlay.peerUid, conversationId).onStart { emit(false) },
+              ) { conv, messages, peerTyping ->
+                val isIncomingPending =
+                  conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+                val isOutgoingPending =
+                  conv?.requestStatus == ConversationEntity.REQUEST_OUTGOING_PENDING
+                if (visible &&
+                  !isIncomingPending &&
+                  messages.any { it.senderUid != selfUid && !it.isRead }
+                ) {
+                  scope.launch {
+                    try {
+                      chatRepo.markConversationRead(selfUid, conversationId)
+                    } catch (ce: CancellationException) {
+                      throw ce
+                    } catch (_: Exception) {
+                    }
+                  }
+                }
+                ChatOverlayUiState(
+                  selfUid = selfUid,
+                  peerUid = overlay.peerUid,
+                  peerName =
+                    overlay.peerName.ifBlank {
+                      conv?.peerNameSnapshot?.ifBlank { overlay.peerUid } ?: overlay.peerUid
+                    },
+                  peerPhotoUrl = overlay.photoUrl,
+                  conversationId = conversationId,
+                  conversation = conv,
+                  messages = messages,
+                  isPeerTyping = !isIncomingPending && peerTyping,
+                  isIncomingRequest = isIncomingPending,
+                  isOutgoingPending = isOutgoingPending,
+                  isBusy = _uiState.value.isBusy,
+                  errorMessage = _uiState.value.errorMessage,
+                )
+              }
+            }
+          }
+          .collect { next ->
+            _uiState.value = next
+          }
+      }
+  }
+
+  fun stop() {
+    clearTypingIndicator()
+    observeJob?.cancel()
+    observeJob = null
+  }
+
+  fun sendMessage(rawText: String) {
+    val trimmed = rawText.trim()
+    if (trimmed.isEmpty()) return
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val current = _uiState.value
+    if (current.peerUid.isBlank() || current.isIncomingRequest) return
+
+    clearTypingIndicator()
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val result =
+          chatRepo.sendEncryptedMessage(
+            selfUid = selfUid,
+            selfDeviceId = selfDeviceIdProvider(),
+            peerUid = current.peerUid,
+            peerName = current.peerName,
+            bodyText = trimmed,
+          )
+        if (result is AmKaResult.Error) {
+          _uiState.update {
+            it.copy(errorMessage = result.message.ifBlank { "Unable to send message." })
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to send message.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun onDraftChanged(text: String) {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val current = _uiState.value
+    if (current.peerUid.isBlank() || current.conversationId.isBlank() || current.isIncomingRequest) {
+      return
+    }
+    if (text.isBlank()) {
+      clearTypingIndicator()
+      return
+    }
+    val now = System.currentTimeMillis()
+    val changedTarget =
+      activeTypingConvId != current.conversationId || activeTypingPeerUid != current.peerUid
+    if (changedTarget || now - lastTypingSentAtMs >= TYPING_THROTTLE_MS) {
+      lastTypingSentAtMs = now
+      activeTypingConvId = current.conversationId
+      activeTypingPeerUid = current.peerUid
+      scope.launch {
+        runCatching {
+          chatRepo.setTypingState(
+            selfUid = selfUid,
+            peerUid = current.peerUid,
+            conversationId = current.conversationId,
+            isTyping = true,
+          )
+        }
+      }
+    }
+    typingClearJob?.cancel()
+    typingClearJob =
+      scope.launch {
+        delay(TYPING_IDLE_CLEAR_MS)
+        clearTypingIndicator()
+      }
+  }
+
+  fun clearTypingIndicator() {
+    typingClearJob?.cancel()
+    typingClearJob = null
+    val convId = activeTypingConvId
+    val peerUid = activeTypingPeerUid
+    activeTypingConvId = null
+    activeTypingPeerUid = null
+    lastTypingSentAtMs = 0L
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    if (convId.isNullOrBlank() || peerUid.isNullOrBlank()) return
+    scope.launch {
+      runCatching {
+        chatRepo.setTypingState(
+          selfUid = selfUid,
+          peerUid = peerUid,
+          conversationId = convId,
+          isTyping = false,
+        )
+      }
+    }
+  }
+
+  fun acceptRequest() {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val current = _uiState.value
+    if (current.peerUid.isBlank()) return
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val fetchedProfile = runCatching { authRepo?.fetchUserProfile(current.peerUid) }.getOrNull()
+        val resolvedName = fetchedProfile?.fullName?.ifBlank { null } ?: current.peerName
+        runCatching {
+          prefsRepo.upsertLocalContact(
+            uid = selfUid,
+            contact =
+              LocalContact(
+                uid = current.peerUid,
+                username = fetchedProfile?.username?.trim().orEmpty(),
+                firstName = fetchedProfile?.firstName?.ifBlank { null } ?: resolvedName,
+                lastName = fetchedProfile?.lastName.orEmpty(),
+                photoUrl = fetchedProfile?.photoUrl ?: current.peerPhotoUrl,
+                addedAtMs = System.currentTimeMillis(),
+              ),
+          )
+        }
+        val res =
+          chatRepo.acceptMessageRequest(
+            selfUid = selfUid,
+            selfDeviceId = selfDeviceIdProvider(),
+            peerUid = current.peerUid,
+            peerName = resolvedName,
+          )
+        if (res is AmKaResult.Error) {
+          _uiState.update {
+            it.copy(errorMessage = res.message.ifBlank { "Unable to accept request." })
+          }
+        }
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to accept request.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun declineRequest() {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val peerUid = _uiState.value.peerUid
+    if (peerUid.isBlank()) return
+    clearTypingIndicator()
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        chatRepo.declineMessageRequest(selfUid, peerUid)
+        onRequestActionClosed()
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to decline request.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun blockRequest() {
+    val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() } ?: return
+    val peerUid = _uiState.value.peerUid
+    if (peerUid.isBlank()) return
+    clearTypingIndicator()
+    scope.launch {
+      _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+      try {
+        val repo = authRepo
+        if (repo != null) {
+          val res = repo.blockUser(selfUid, peerUid)
+          if (res is AmKaResult.Error) {
+            _uiState.update {
+              it.copy(errorMessage = res.message.ifBlank { "Unable to block user." })
+            }
+            return@launch
+          }
+        }
+        chatRepo.declineMessageRequest(selfUid, peerUid)
+        onRequestActionClosed()
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (t: Throwable) {
+        _uiState.update { it.copy(errorMessage = t.localizedMessage ?: "Unable to block user.") }
+      } finally {
+        _uiState.update { it.copy(isBusy = false) }
+      }
+    }
+  }
+
+  fun clearError() {
+    _uiState.update { it.copy(errorMessage = null) }
+  }
+
+  companion object {
+    const val TYPING_THROTTLE_MS = 2_500L
+    const val TYPING_IDLE_CLEAR_MS = 4_000L
+  }
+}

@@ -161,6 +161,7 @@ class AppViewModel(
   private val onStartKeepAlive: (String) -> Unit = {},
   private val onStopKeepAlive: () -> Unit = {},
   private val onApprovedUidChanged: (String?) -> Unit = {},
+  private val onActiveDeviceIdChanged: (String) -> Unit = {},
   private val backgroundSyncScope: CoroutineScope? = null,
 ) : ViewModel() {
 
@@ -221,8 +222,10 @@ class AppViewModel(
       gateFlow
         .collect { gate ->
           if (gate is AccountGateState.Loading) return@collect
-          val approvedUid = (gate as? AccountGateState.Approved)?.profile?.uid
+          val approved = gate as? AccountGateState.Approved
+          val approvedUid = approved?.profile?.uid
           onApprovedUidChanged(approvedUid)
+          onActiveDeviceIdChanged(approved?.activeDeviceId.orEmpty())
           if (approvedUid == null) {
             chatRepo.stopSync()
             onCancelBackgroundNotifications()
@@ -822,6 +825,7 @@ class AppViewModel(
     onStopAndClearChatHeads()
     onStopKeepAlive()
     onApprovedUidChanged(null)
+    onActiveDeviceIdChanged("")
     pendingDeepLinkPeer.value = null
     chatRepo.stopSync()
     runAction {
@@ -1777,6 +1781,7 @@ class AppViewModel(
       onStartKeepAlive: (String) -> Unit = {},
       onStopKeepAlive: () -> Unit = {},
       onApprovedUidChanged: (String?) -> Unit = {},
+      onActiveDeviceIdChanged: (String) -> Unit = {},
       backgroundSyncScope: CoroutineScope? = null,
     ): ViewModelProvider.Factory =
       object : ViewModelProvider.Factory {
@@ -1797,6 +1802,7 @@ class AppViewModel(
             onStartKeepAlive = onStartKeepAlive,
             onStopKeepAlive = onStopKeepAlive,
             onApprovedUidChanged = onApprovedUidChanged,
+            onActiveDeviceIdChanged = onActiveDeviceIdChanged,
             backgroundSyncScope = backgroundSyncScope,
           ) as T
         }

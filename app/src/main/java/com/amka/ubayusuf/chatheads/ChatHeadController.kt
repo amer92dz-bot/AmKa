@@ -78,6 +78,11 @@ class ChatHeadController(
   private val _bubbles = MutableStateFlow<List<ChatHeadBubble>>(emptyList())
   val bubbles: StateFlow<List<ChatHeadBubble>> = _bubbles.asStateFlow()
 
+  private val _activeOverlay = MutableStateFlow<ActiveOverlayState?>(null)
+  val activeOverlay: StateFlow<ActiveOverlayState?> = _activeOverlay.asStateFlow()
+
+  private var hiddenBubbleForOverlay: ChatHeadBubble? = null
+
   private val _lastStartResult = MutableStateFlow<ChatHeadStartResult?>(null)
   val lastStartResult: StateFlow<ChatHeadStartResult?> = _lastStartResult.asStateFlow()
 
@@ -97,6 +102,24 @@ class ChatHeadController(
 
     val updated =
       synchronized(lock) {
+        val openOverlay = _activeOverlay.value
+        val hidden = hiddenBubbleForOverlay
+        if (openOverlay != null &&
+          !bubble.isGeneric &&
+          !bubble.peerUid.isNullOrBlank() &&
+          (openOverlay.peerUid == bubble.peerUid || openOverlay.bubbleId == bubble.id)
+        ) {
+          hiddenBubbleForOverlay =
+            bubble.copy(
+              unreadCount = maxOf(1, bubble.unreadCount.takeIf { it > 0 } ?: ((hidden?.unreadCount ?: 0) + 1)),
+              peerUid = bubble.peerUid,
+              displayName = bubble.displayName ?: hidden?.displayName,
+              photoUrl = bubble.photoUrl ?: hidden?.photoUrl,
+              updatedAtMs = bubble.updatedAtMs,
+            )
+          return@synchronized _bubbles.value.ifEmpty { listOf(hiddenBubbleForOverlay!!) }
+        }
+
         val current = _bubbles.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == bubble.id }
         val merged =
@@ -128,6 +151,141 @@ class ChatHeadController(
     return startResult
   }
 
+  /**
+   * Opens the floating overlay conversation window for [bubble] instead of launching MainActivity.
+   * Returns false if overlay permission is missing (clearing state) or if [bubble] is generic / lacks peerUid.
+   */
+  fun openOverlay(bubble: ChatHeadBubble): Boolean {
+    if (!servicePort.canDrawOverlays()) {
+      clearAllAndStop()
+      val res = ChatHeadStartResult.MissingOverlayPermission
+      _lastStartResult.value = res
+      return false
+    }
+    val peerUid = bubble.peerUid?.takeIf { it.isNotBlank() }
+    if (bubble.isGeneric || peerUid == null) {
+      return false
+    }
+
+    val displayName =
+      bubble.displayName?.takeIf { it.isNotBlank() }
+        ?: peerUid
+
+    synchronized(lock) {
+      val current = _bubbles.value.toMutableList()
+      // Restore previously hidden bubble if switching overlay to a different peer
+      val prevHidden = hiddenBubbleForOverlay
+      if (prevHidden != null && prevHidden.id != bubble.id) {
+        current.removeAll { it.id == prevHidden.id }
+        current.add(0, prevHidden)
+      }
+      val existing = current.firstOrNull { it.id == bubble.id || it.peerUid == peerUid }
+      current.removeAll { it.id == bubble.id || it.peerUid == peerUid }
+      hiddenBubbleForOverlay = (existing ?: bubble).copy(unreadCount = 1)
+      _bubbles.value = current.take(maxVisibleBubbles)
+      _activeOverlay.value =
+        ActiveOverlayState(
+          bubbleId = bubble.id,
+          peerUid = peerUid,
+          peerName = existing?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+          photoUrl = existing?.photoUrl ?: bubble.photoUrl,
+        )
+    }
+
+    val startResult = servicePort.ensureServiceRunning()
+    _lastStartResult.value = startResult
+    pendingServiceRetry =
+      startResult is ChatHeadStartResult.ForegroundServiceBlocked ||
+        startResult is ChatHeadStartResult.Failed
+    return true
+  }
+
+  /** Closes the floating overlay window and restores its chat head bubble. */
+  fun minimizeOverlay() {
+    val hasBubbles =
+      synchronized(lock) {
+        val restored = hiddenBubbleForOverlay
+        hiddenBubbleForOverlay = null
+        _activeOverlay.value = null
+        if (restored != null) {
+          val current = _bubbles.value.toMutableList()
+          current.removeAll { it.id == restored.id || (restored.peerUid != null && it.peerUid == restored.peerUid) }
+          current.add(0, restored)
+          _bubbles.value = current.take(maxVisibleBubbles)
+        }
+        _bubbles.value.isNotEmpty()
+      }
+
+    if (!hasBubbles) {
+      pendingServiceRetry = false
+      servicePort.stopService()
+    } else if (servicePort.canDrawOverlays()) {
+      val result = servicePort.ensureServiceRunning()
+      _lastStartResult.value = result
+      pendingServiceRetry =
+        result is ChatHeadStartResult.ForegroundServiceBlocked ||
+          result is ChatHeadStartResult.Failed
+    } else {
+      clearAllAndStop()
+    }
+  }
+
+  /** Closes the floating overlay window and optionally removes its bubble. */
+  fun closeOverlay(removeBubble: Boolean = true) {
+    if (!removeBubble) {
+      minimizeOverlay()
+      return
+    }
+    val hasRemaining =
+      synchronized(lock) {
+        val active = _activeOverlay.value
+        val hidden = hiddenBubbleForOverlay
+        _activeOverlay.value = null
+        hiddenBubbleForOverlay = null
+        if (active != null || hidden != null) {
+          _bubbles.value =
+            _bubbles.value.filterNot {
+              (active != null && (it.id == active.bubbleId || it.peerUid == active.peerUid)) ||
+                (hidden != null && it.id == hidden.id)
+            }
+        }
+        _bubbles.value.isNotEmpty()
+      }
+
+    if (!hasRemaining) {
+      pendingServiceRetry = false
+      servicePort.stopService()
+    } else if (servicePort.canDrawOverlays()) {
+      val result = servicePort.ensureServiceRunning()
+      _lastStartResult.value = result
+      pendingServiceRetry =
+        result is ChatHeadStartResult.ForegroundServiceBlocked ||
+          result is ChatHeadStartResult.Failed
+    } else {
+      clearAllAndStop()
+    }
+  }
+
+  /**
+   * Closes any open overlay window when the full MainActivity resumes to avoid duplicate UI.
+   * Drops the hidden bubble for that active overlay while leaving unrelated bubbles intact.
+   */
+  fun closeOverlayOnly() {
+    val hadOverlay =
+      synchronized(lock) {
+        val open = _activeOverlay.value != null || hiddenBubbleForOverlay != null
+        _activeOverlay.value = null
+        hiddenBubbleForOverlay = null
+        open
+      }
+    if (!hadOverlay) return
+    val hasRemaining = synchronized(lock) { _bubbles.value.isNotEmpty() }
+    if (!hasRemaining) {
+      pendingServiceRetry = false
+      servicePort.stopService()
+    }
+  }
+
   fun retryStartService(fallbackBubble: ChatHeadBubble? = null): ChatHeadStartResult {
     if (!servicePort.canDrawOverlays()) {
       clearAllAndStop()
@@ -135,8 +293,8 @@ class ChatHeadController(
       _lastStartResult.value = res
       return res
     }
-    val current = synchronized(lock) { _bubbles.value }
-    if (current.isEmpty()) {
+    val hasContent = synchronized(lock) { _bubbles.value.isNotEmpty() || _activeOverlay.value != null }
+    if (!hasContent) {
       return if (fallbackBubble != null) {
         showOrUpdateBubbleWithResult(fallbackBubble)
       } else {
@@ -153,8 +311,8 @@ class ChatHeadController(
 
   fun retryStartIfPending(): ChatHeadStartResult? {
     if (!pendingServiceRetry) return null
-    val current = synchronized(lock) { _bubbles.value }
-    if (current.isEmpty()) {
+    val hasContent = synchronized(lock) { _bubbles.value.isNotEmpty() || _activeOverlay.value != null }
+    if (!hasContent) {
       pendingServiceRetry = false
       return null
     }
@@ -177,11 +335,17 @@ class ChatHeadController(
   }
 
   fun dismissBubble(bubbleId: String) {
-    val remaining =
+    val hasAnyContent =
       synchronized(lock) {
-        _bubbles.value.filterNot { it.id == bubbleId }.also { _bubbles.value = it }
+        val active = _activeOverlay.value
+        if (active != null && active.bubbleId == bubbleId) {
+          _activeOverlay.value = null
+          hiddenBubbleForOverlay = null
+        }
+        val remaining = _bubbles.value.filterNot { it.id == bubbleId }.also { _bubbles.value = it }
+        remaining.isNotEmpty() || _activeOverlay.value != null
       }
-    if (remaining.isEmpty()) {
+    if (!hasAnyContent) {
       pendingServiceRetry = false
       servicePort.stopService()
     } else if (servicePort.canDrawOverlays()) {
@@ -197,13 +361,20 @@ class ChatHeadController(
 
   fun dismissForPeer(peerUid: String) {
     if (peerUid.isBlank()) return
-    val remaining =
+    val hasAnyContent =
       synchronized(lock) {
-        _bubbles.value.filterNot { it.peerUid == peerUid || it.id == peerUid }.also {
-          _bubbles.value = it
+        val active = _activeOverlay.value
+        if (active != null && (active.peerUid == peerUid || active.bubbleId == peerUid)) {
+          _activeOverlay.value = null
+          hiddenBubbleForOverlay = null
         }
+        val remaining =
+          _bubbles.value.filterNot { it.peerUid == peerUid || it.id == peerUid }.also {
+            _bubbles.value = it
+          }
+        remaining.isNotEmpty() || _activeOverlay.value != null
       }
-    if (remaining.isEmpty()) {
+    if (!hasAnyContent) {
       pendingServiceRetry = false
       servicePort.stopService()
     } else if (servicePort.canDrawOverlays()) {
@@ -220,6 +391,8 @@ class ChatHeadController(
   fun clearAllAndStop() {
     synchronized(lock) {
       _bubbles.value = emptyList()
+      _activeOverlay.value = null
+      hiddenBubbleForOverlay = null
     }
     pendingServiceRetry = false
     servicePort.stopService()

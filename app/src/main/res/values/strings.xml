@@ -340,4 +340,9 @@
     <string name="settings_diagnostics_copied">Diagnostic log copied.</string>
     <string name="settings_diagnostics_cleared">Diagnostic log cleared.</string>
     <string name="settings_diagnostics_close_btn">Close</string>
+
+    <!-- Floating Conversation Overlay -->
+    <string name="chat_overlay_minimize_desc">Minimize chat window</string>
+    <string name="chat_overlay_close_desc">Close chat window</string>
+    <string name="chat_overlay_drag_desc">Drag to move chat window</string>
 </resources>

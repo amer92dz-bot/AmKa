@@ -74,6 +74,12 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun onResume() {
+    super.onResume()
+    // Close any open floating overlay window when the full app resumes to avoid duplicate UI.
+    (application as? AmKaApplication)?.container?.chatHeadController?.closeOverlayOnly()
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (savedInstanceState == null) {
@@ -119,6 +125,9 @@ class MainActivity : ComponentActivity() {
               },
               onApprovedUidChanged = { uid ->
                 container.currentApprovedUid = uid
+              },
+              onActiveDeviceIdChanged = { deviceId ->
+                container.currentActiveDeviceId = deviceId
               },
               backgroundSyncScope = container.applicationScope,
             )

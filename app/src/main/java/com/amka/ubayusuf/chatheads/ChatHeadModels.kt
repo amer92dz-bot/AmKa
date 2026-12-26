@@ -17,6 +17,13 @@ data class ChatHeadBubble(
   val updatedAtMs: Long = System.currentTimeMillis(),
 )
 
+data class ActiveOverlayState(
+  val bubbleId: String,
+  val peerUid: String,
+  val peerName: String,
+  val photoUrl: String? = null,
+)
+
 object ChatHeadConstants {
   const val CHANNEL_ID_CHAT_HEADS = "chat_heads"
   const val NOTIFICATION_ID_CHAT_HEADS = 4102

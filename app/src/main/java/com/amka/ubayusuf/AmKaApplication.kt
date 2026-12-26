@@ -43,6 +43,7 @@ class AppContainer(
   val isAppForeground: StateFlow<Boolean> = _isAppForeground.asStateFlow()
 
   @Volatile var currentApprovedUid: String? = null
+  @Volatile var currentActiveDeviceId: String = ""
 
   internal fun setAppForeground(isForeground: Boolean) {
     _isAppForeground.value = isForeground
