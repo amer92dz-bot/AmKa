@@ -34,6 +34,7 @@ import android.widget.TextView
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -111,6 +112,7 @@ class ChatHeadService : Service() {
           chatRepo = container.chatRelayRepository,
           prefsRepo = container.preferencesRepository,
           authRepo = container.authAndAccountRepository,
+          databaseProvider = container.databaseProvider,
           selfUidProvider = { container.currentApprovedUid },
           selfDeviceIdProvider = { container.currentActiveDeviceId },
           overlayState = controller.activeOverlay,
@@ -698,12 +700,17 @@ class ChatHeadService : Service() {
         ComposeView(appCtx).apply {
           setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
           setContent {
-            val prefs by
-              container.preferencesRepository.preferences.collectAsStateWithLifecycle(
-                initialValue = UserPreferences()
-              )
+            val prefs by container.userPreferencesState.collectAsStateWithLifecycle()
             val uiState by coordinator.uiState.collectAsStateWithLifecycle()
             LocalizedLayoutProvider(appLanguage = prefs.language) { localeState ->
+              SideEffect {
+                val targetDir =
+                  if (localeState.isArabic) View.LAYOUT_DIRECTION_RTL
+                  else View.LAYOUT_DIRECTION_LTR
+                if (root.layoutDirection != targetDir) {
+                  root.layoutDirection = targetDir
+                }
+              }
               AmKaTheme(
                 themeMode = prefs.themeMode,
                 isArabic = localeState.isArabic,

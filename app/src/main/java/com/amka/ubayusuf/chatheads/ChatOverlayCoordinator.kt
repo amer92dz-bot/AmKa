@@ -4,19 +4,25 @@ import com.amka.ubayusuf.core.firebase.AmKaResult
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
 import com.amka.ubayusuf.data.auth.AuthAndAccountRepository
+import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.data.local.ConversationEntity
+import com.amka.ubayusuf.data.local.MemberEntity
 import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.ChatRelayRepository
+import com.amka.ubayusuf.data.remote.UserProfileDoc
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
@@ -26,6 +32,7 @@ data class ChatOverlayUiState(
   val selfUid: String = "",
   val peerUid: String = "",
   val peerName: String = "",
+  val peerFirstName: String? = null,
   val peerPhotoUrl: String? = null,
   val conversationId: String = "",
   val conversation: ConversationEntity? = null,
@@ -39,7 +46,8 @@ data class ChatOverlayUiState(
 
 /**
  * Coordinates the floating overlay conversation window using the existing encrypted
- * [ChatRelayRepository], [UserPreferencesRepository], and optional [AuthAndAccountRepository].
+ * [ChatRelayRepository], [UserPreferencesRepository], optional [AuthAndAccountRepository],
+ * and optional [AmKaDatabaseProvider] (read-only cached member lookup for canonical peer names).
  * Contains no cryptography logic and never logs message plaintext.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -47,6 +55,7 @@ class ChatOverlayCoordinator(
   private val chatRepo: ChatRelayRepository,
   private val prefsRepo: UserPreferencesRepository,
   private val authRepo: AuthAndAccountRepository? = null,
+  private val databaseProvider: AmKaDatabaseProvider? = null,
   private val selfUidProvider: () -> String?,
   private val selfDeviceIdProvider: () -> String,
   private val overlayState: StateFlow<ActiveOverlayState?>,
@@ -57,11 +66,25 @@ class ChatOverlayCoordinator(
   private val _uiState = MutableStateFlow(ChatOverlayUiState())
   val uiState: StateFlow<ChatOverlayUiState> = _uiState.asStateFlow()
 
+  private val fetchedPeerProfile = MutableStateFlow<UserProfileDoc?>(null)
+  private var lastFetchedPeerUid: String? = null
   private var observeJob: Job? = null
   private var typingClearJob: Job? = null
   private var lastTypingSentAtMs: Long = 0L
   private var activeTypingConvId: String? = null
   private var activeTypingPeerUid: String? = null
+
+  private fun observeCachedMember(selfUid: String, peerUid: String): Flow<MemberEntity?> {
+    val provider = databaseProvider ?: return flowOf(null)
+    return flow {
+      val db = runCatching { provider.getDatabaseForUser(selfUid) }.getOrNull()
+      if (db == null) {
+        emit(null)
+        return@flow
+      }
+      emitAll(db.memberDao().observeMember(peerUid))
+    }
+  }
 
   fun start() {
     if (observeJob != null) return
@@ -72,19 +95,52 @@ class ChatOverlayCoordinator(
             val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() }
             if (overlay == null || selfUid == null) {
               clearTypingIndicator()
+              lastFetchedPeerUid = null
+              fetchedPeerProfile.value = null
               flowOf(ChatOverlayUiState())
             } else {
               val conversationId = ConversationEntity.canonicalConversationId(selfUid, overlay.peerUid)
               scope.launch {
                 runCatching {
-                  chatRepo.openConversation(selfUid, overlay.peerUid, overlay.peerName)
+                  chatRepo.openConversation(
+                    selfUid,
+                    overlay.peerUid,
+                    overlay.peerName.takeUnless {
+                      PeerDisplayNameResolver.isLikelyRawIdentifier(it, overlay.peerUid)
+                    }.orEmpty(),
+                  )
                 }
               }
-              combine(
-                chatRepo.observeConversation(selfUid, conversationId).onStart { emit(null) },
-                chatRepo.observeMessages(selfUid, conversationId).onStart { emit(emptyList()) },
-                chatRepo.observePeerTyping(selfUid, overlay.peerUid, conversationId).onStart { emit(false) },
-              ) { conv, messages, peerTyping ->
+              if (lastFetchedPeerUid != overlay.peerUid) {
+                lastFetchedPeerUid = overlay.peerUid
+                fetchedPeerProfile.value = null
+                val repo = authRepo
+                if (repo != null) {
+                  scope.launch {
+                    val fetched = runCatching { repo.fetchUserProfile(overlay.peerUid) }.getOrNull()
+                    if (lastFetchedPeerUid == overlay.peerUid && fetched != null) {
+                      fetchedPeerProfile.value = fetched
+                    }
+                  }
+                }
+              }
+              val coreFlow =
+                combine(
+                  chatRepo.observeConversation(selfUid, conversationId).onStart { emit(null) },
+                  chatRepo.observeMessages(selfUid, conversationId).onStart { emit(emptyList()) },
+                  chatRepo.observePeerTyping(selfUid, overlay.peerUid, conversationId).onStart { emit(false) },
+                ) { conv, messages, peerTyping ->
+                  Triple(conv, messages, peerTyping)
+                }
+              val identityFlow =
+                combine(
+                  prefsRepo.observeLocalContacts(selfUid).onStart { emit(emptyList()) },
+                  observeCachedMember(selfUid, overlay.peerUid).onStart { emit(null) },
+                  fetchedPeerProfile,
+                ) { contacts, cachedMember, profile ->
+                  Triple(contacts.firstOrNull { it.uid == overlay.peerUid }, cachedMember, profile)
+                }
+              combine(coreFlow, identityFlow) { (conv, messages, peerTyping), (localContact, cachedMember, profile) ->
                 val isIncomingPending =
                   conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
                 val isOutgoingPending =
@@ -102,14 +158,21 @@ class ChatOverlayCoordinator(
                     }
                   }
                 }
+                val resolved =
+                  PeerDisplayNameResolver.resolve(
+                    peerUid = overlay.peerUid,
+                    localContact = localContact,
+                    profile = profile?.takeIf { it.uid == overlay.peerUid },
+                    cachedMember = cachedMember,
+                    conversationNameSnapshot = conv?.peerNameSnapshot,
+                    hintDisplayName = overlay.peerName,
+                  )
                 ChatOverlayUiState(
                   selfUid = selfUid,
                   peerUid = overlay.peerUid,
-                  peerName =
-                    overlay.peerName.ifBlank {
-                      conv?.peerNameSnapshot?.ifBlank { overlay.peerUid } ?: overlay.peerUid
-                    },
-                  peerPhotoUrl = overlay.photoUrl,
+                  peerName = resolved.displayName,
+                  peerFirstName = resolved.firstName,
+                  peerPhotoUrl = resolved.photoUrl ?: overlay.photoUrl,
                   conversationId = conversationId,
                   conversation = conv,
                   messages = messages,
@@ -150,7 +213,7 @@ class ChatOverlayCoordinator(
             selfUid = selfUid,
             selfDeviceId = selfDeviceIdProvider(),
             peerUid = current.peerUid,
-            peerName = current.peerName,
+            peerName = current.peerName.ifBlank { current.peerUid },
             bodyText = trimmed,
           )
         if (result is AmKaResult.Error) {
@@ -254,7 +317,7 @@ class ChatOverlayCoordinator(
             selfUid = selfUid,
             selfDeviceId = selfDeviceIdProvider(),
             peerUid = current.peerUid,
-            peerName = resolvedName,
+            peerName = resolvedName.ifBlank { current.peerUid },
           )
         if (res is AmKaResult.Error) {
           _uiState.update {

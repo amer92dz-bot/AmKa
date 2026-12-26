@@ -167,9 +167,11 @@ class ChatHeadController(
       return false
     }
 
-    val displayName =
-      bubble.displayName?.takeIf { it.isNotBlank() }
-        ?: peerUid
+    val safeBubbleDisplayName =
+      bubble.displayName
+        ?.takeUnless { PeerDisplayNameResolver.isLikelyRawIdentifier(it, peerUid) }
+        ?.let(PeerDisplayNameResolver::normalize)
+        .orEmpty()
 
     synchronized(lock) {
       val current = _bubbles.value.toMutableList()
@@ -183,11 +185,16 @@ class ChatHeadController(
       current.removeAll { it.id == bubble.id || it.peerUid == peerUid }
       hiddenBubbleForOverlay = (existing ?: bubble).copy(unreadCount = 1)
       _bubbles.value = current.take(maxVisibleBubbles)
+      val existingSafeName =
+        existing?.displayName
+          ?.takeUnless { PeerDisplayNameResolver.isLikelyRawIdentifier(it, peerUid) }
+          ?.let(PeerDisplayNameResolver::normalize)
+          .orEmpty()
       _activeOverlay.value =
         ActiveOverlayState(
           bubbleId = bubble.id,
           peerUid = peerUid,
-          peerName = existing?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+          peerName = existingSafeName.ifBlank { safeBubbleDisplayName },
           photoUrl = existing?.photoUrl ?: bubble.photoUrl,
         )
     }

@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.pm.ServiceInfo
 import android.util.Base64
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -18,14 +19,19 @@ import com.amka.ubayusuf.core.crypto.GeneratedPreKey
 import com.amka.ubayusuf.core.crypto.PeerPreKeyMaterial
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
+import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.core.preferences.AppLanguage
+import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
 import com.amka.ubayusuf.core.security.KeyWrappingBackend
 import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
 import com.amka.ubayusuf.core.security.WrappedSecret
 import com.amka.ubayusuf.data.local.AmKaDatabaseProvider
 import com.amka.ubayusuf.data.local.ConversationEntity
+import com.amka.ubayusuf.data.local.MemberEntity
 import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.local.SignalIdentityEntity
+import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.data.messaging.ChatRelayRemotePort
 import com.amka.ubayusuf.data.messaging.ChatRelayRepository
 import com.amka.ubayusuf.data.messaging.InboundAckItem
@@ -441,6 +447,268 @@ class FloatingOverlayAndSoundTest {
     assertTrue(Manifest.permission.SYSTEM_ALERT_WINDOW in permissions)
     assertFalse(Manifest.permission.READ_EXTERNAL_STORAGE in permissions)
     assertFalse(Manifest.permission.READ_MEDIA_IMAGES in permissions)
+  }
+
+  @Test
+  fun `PeerDisplayNameResolver prioritizes LocalContact, profile, cached member, username, and rejects raw UIDs`() {
+    val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
+    val contact =
+      LocalContact(
+        uid = rawUid,
+        username = "amer92",
+        firstName = "  عامر ",
+        lastName = " لعلام  ",
+        photoUrl = "https://example.com/contact.jpg",
+      )
+    val profile =
+      UserProfileDoc(
+        uid = rawUid,
+        firstName = "Ämëř",
+        lastName = "ŁÄŁÄM",
+        username = "amer_profile",
+        photoUrl = "https://example.com/profile.jpg",
+      )
+    val cachedMember =
+      MemberEntity(
+        uid = rawUid,
+        firstName = "عامر",
+        lastName = "لعلام",
+        photoUrl = "https://example.com/member.jpg",
+        status = UserProfileDoc.STATUS_APPROVED,
+        hideOnlineStatus = false,
+        hideLastSeen = false,
+        isOnline = false,
+        lastSeenAtMs = null,
+        updatedAtMs = 1L,
+      )
+
+    // 1. LocalContact wins and normalizes whitespace; photoUrl prefers profile like ChatsTab
+    val fromContact =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        localContact = contact,
+        profile = profile,
+        cachedMember = cachedMember,
+        conversationNameSnapshot = rawUid,
+        hintDisplayName = "Ämëř ŁÄŁÄM",
+      )
+    assertEquals("عامر لعلام", fromContact.displayName)
+    assertEquals("عامر", fromContact.firstName)
+    assertEquals("https://example.com/profile.jpg", fromContact.photoUrl)
+
+    // 2. Falls back to profile when LocalContact is absent
+    val fromProfile =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        profile = profile.copy(firstName = "عامر", lastName = "لعلام"),
+        conversationNameSnapshot = rawUid,
+      )
+    assertEquals("عامر لعلام", fromProfile.displayName)
+
+    // 3. Falls back to cached MemberEntity when contact & profile absent
+    val fromCached =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        cachedMember = cachedMember,
+        conversationNameSnapshot = rawUid,
+      )
+    assertEquals("عامر لعلام", fromCached.displayName)
+
+    // 4. Falls back to @username when names are blank
+    val fromUsername =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        localContact = LocalContact(uid = rawUid, username = "amer92", firstName = "", lastName = ""),
+        conversationNameSnapshot = rawUid,
+      )
+    assertEquals("@amer92", fromUsername.displayName)
+
+    // 5. Rejects raw UID / dev_ / msg_ / random IDs and returns empty for generic localized fallback
+    val fallback =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        conversationNameSnapshot = rawUid,
+        hintDisplayName = "AbCdEfGhIjKlMnOpQrSt1234",
+      )
+    assertEquals("", fallback.displayName)
+
+    val port = FakeServicePort(canDraw = true)
+    val controller = ChatHeadController(port)
+    val hiddenNameBubble = ChatHeadBubble(id = rawUid, peerUid = rawUid, displayName = null)
+    assertTrue(controller.openOverlay(hiddenNameBubble))
+    assertEquals("", controller.activeOverlay.value?.peerName)
+  }
+
+  @Test
+  fun `coordinator resolves Arabic canonical name from LocalContact and cached member instead of raw UID`() =
+    runBlocking {
+      val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
+      val keyManager = KeystoreVaultKeyManager(prefsRepo, InMemoryKeyWrapping())
+      val dbProvider = AmKaDatabaseProvider(app, keyManager, FrameworkSQLiteOpenHelperFactory())
+      val db = dbProvider.getDatabaseForUser("uid_self")
+      val convId = ConversationEntity.canonicalConversationId("uid_self", rawUid)
+
+      db.conversationDao().upsert(
+        ConversationEntity(
+          conversationId = convId,
+          peerUid = rawUid,
+          peerNameSnapshot = rawUid,
+          requestStatus = ConversationEntity.REQUEST_NONE,
+        )
+      )
+      db.memberDao().upsertMembers(
+        listOf(
+          MemberEntity(
+            uid = rawUid,
+            firstName = "عامر",
+            lastName = "لعلام",
+            photoUrl = "https://example.com/amer.jpg",
+            status = UserProfileDoc.STATUS_APPROVED,
+            hideOnlineStatus = false,
+            hideLastSeen = false,
+            isOnline = false,
+            lastSeenAtMs = null,
+            updatedAtMs = System.currentTimeMillis(),
+          )
+        )
+      )
+
+      val fakePort = FakeRelayPort()
+      val repo =
+        ChatRelayRepository(
+          sparkProvider = FirebaseSparkProvider(app),
+          databaseProvider = dbProvider,
+          signalIdentityManager = SignalIdentityManager(),
+          remotePort = fakePort,
+          prefsRepo = prefsRepo,
+        )
+      val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+      val overlayFlow =
+        MutableStateFlow<ActiveOverlayState?>(
+          ActiveOverlayState(bubbleId = rawUid, peerUid = rawUid, peerName = "")
+        )
+      val visibleFlow = MutableStateFlow(true)
+      val coordinator =
+        ChatOverlayCoordinator(
+          chatRepo = repo,
+          prefsRepo = prefsRepo,
+          databaseProvider = dbProvider,
+          selfUidProvider = { "uid_self" },
+          selfDeviceIdProvider = { "dev_self" },
+          overlayState = overlayFlow,
+          isOverlayVisible = visibleFlow,
+          scope = scope,
+        )
+      try {
+        coordinator.start()
+        val deadline = System.currentTimeMillis() + 2_000L
+        while (coordinator.uiState.value.peerName != "عامر لعلام" && System.currentTimeMillis() < deadline) {
+          delay(50)
+        }
+        assertEquals("عامر لعلام", coordinator.uiState.value.peerName)
+        assertEquals("عامر", coordinator.uiState.value.peerFirstName)
+        assertEquals("https://example.com/amer.jpg", coordinator.uiState.value.peerPhotoUrl)
+
+        // Adding a LocalContact overrides with accepted contact canonical name
+        prefsRepo.upsertLocalContact(
+          "uid_self",
+          LocalContact(uid = rawUid, username = "amer", firstName = "أبو", lastName = "يوسف"),
+        )
+        val deadline2 = System.currentTimeMillis() + 2_000L
+        while (coordinator.uiState.value.peerName != "أبو يوسف" && System.currentTimeMillis() < deadline2) {
+          delay(50)
+        }
+        assertEquals("أبو يوسف", coordinator.uiState.value.peerName)
+      } finally {
+        coordinator.stop()
+        scope.cancel()
+        dbProvider.closeSession()
+      }
+    }
+
+  @Test
+  fun `Arabic overlay renders Arabic placeholder, generic fallback, decluttered header, and RTL mirroring`() {
+    val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = rawUid,
+        peerName = rawUid, // must NOT render raw UID
+        isIncomingRequest = false,
+        messages = emptyList(),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ARABIC) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+            onHeaderDrag = { _, _ -> },
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithText("عضو العائلة").assertIsDisplayed()
+    composeRule.onNodeWithText(rawUid).assertDoesNotExist()
+    composeRule.onNodeWithText("اكتب رسالة...").assertIsDisplayed()
+    composeRule.onNodeWithText("Message").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_lock_icon").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_header_subtitle").assertDoesNotExist()
+    composeRule.onNodeWithText("End-to-End Encrypted").assertDoesNotExist()
+
+    // In RTL, avatar sits on the RIGHT side (greater left bound) of minimize & close buttons
+    val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
+    val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected RTL avatar right of close button: avatar=$avatarBounds close=$closeBounds", avatarBounds.left > closeBounds.left)
+  }
+
+  @Test
+  fun `English overlay renders English placeholder, generic fallback, decluttered header, and LTR order`() {
+    val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = rawUid,
+        peerName = "",
+        isIncomingRequest = false,
+        messages = emptyList(),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+            onHeaderDrag = { _, _ -> },
+          )
+        }
+      }
+    }
+
+    composeRule.onNodeWithText("Family member").assertIsDisplayed()
+    composeRule.onNodeWithText("Message").assertIsDisplayed()
+    composeRule.onNodeWithText("End-to-End Encrypted").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_lock_icon").assertIsDisplayed()
+
+    // In LTR, avatar sits on the LEFT side (smaller left bound) of close button
+    val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
+    val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected LTR avatar left of close button: avatar=$avatarBounds close=$closeBounds", avatarBounds.left < closeBounds.left)
   }
 
   private class FakeServicePort(var canDraw: Boolean) : ChatHeadServicePort {

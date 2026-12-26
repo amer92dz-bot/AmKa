@@ -10,6 +10,7 @@ import com.amka.ubayusuf.core.crypto.SignalIdentityManager
 import com.amka.ubayusuf.core.diagnostics.DiagnosticLog
 import com.amka.ubayusuf.core.firebase.CredentialAuthHelper
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
+import com.amka.ubayusuf.core.preferences.UserPreferences
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
 import com.amka.ubayusuf.core.security.KeystoreVaultKeyManager
 import com.amka.ubayusuf.data.auth.AccountDeletionCoordinator
@@ -23,8 +24,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class AppContainer(
@@ -50,6 +53,12 @@ class AppContainer(
   }
 
   val preferencesRepository = UserPreferencesRepository(application)
+  val userPreferencesState: StateFlow<UserPreferences> =
+    preferencesRepository.preferences.stateIn(
+      scope = applicationScope,
+      started = SharingStarted.Eagerly,
+      initialValue = UserPreferences(),
+    )
   val chatHeadController = ChatHeadController(AndroidChatHeadServicePort(application))
   val backgroundInboundNotifier =
     BackgroundInboundNotifier(
