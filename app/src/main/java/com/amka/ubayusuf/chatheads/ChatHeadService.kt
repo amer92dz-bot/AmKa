@@ -38,6 +38,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
@@ -298,17 +299,19 @@ class ChatHeadService : Service() {
       val stepPx = dp(74)
       val edgeMarginPx = dp(8)
 
+      val bubbleVisibility = if (overlayRootView != null) View.GONE else View.VISIBLE
       bubbles.forEachIndexed { index, bubble ->
         val existing = bubbleViews[bubble.id]
         if (existing != null) {
           updateBubbleView(existing.view, bubble)
+          existing.view.visibility = bubbleVisibility
           val updatedEntry = existing.copy(bubble = bubble)
           bubbleViews[bubble.id] = updatedEntry
         } else {
           val params = createBubbleLayoutParams()
           params.x = screenWidth - dp(68) - edgeMarginPx
           params.y = topStartPx + (index * stepPx)
-          val view = createBubbleView(bubble, params)
+          val view = createBubbleView(bubble, params).apply { visibility = bubbleVisibility }
           val added =
             runCatching {
               wm.addView(view, params)
@@ -684,6 +687,7 @@ class ChatHeadService : Service() {
 
       if (overlayRootView != null) {
         isOverlayVisible.value = true
+        bubbleViews.values.forEach { it.view.visibility = View.GONE }
         return@post
       }
 
@@ -716,6 +720,79 @@ class ChatHeadService : Service() {
           setContent {
             val prefs by container.userPreferencesState.collectAsStateWithLifecycle()
             val uiState by coordinator.uiState.collectAsStateWithLifecycle()
+            val bubbles by controller.bubbles.collectAsStateWithLifecycle()
+            val sessions by controller.overlaySessions.collectAsStateWithLifecycle()
+            val activeOverlay by controller.activeOverlay.collectAsStateWithLifecycle()
+            val activePeerUid = uiState.peerUid.ifBlank { activeOverlay?.peerUid ?: overlay.peerUid }
+            val stripBubbles =
+              remember(
+                activePeerUid,
+                uiState.peerName,
+                uiState.peerFirstName,
+                uiState.peerPhotoUrl,
+                uiState.peerIsOnline,
+                uiState.isIncomingRequest,
+                activeOverlay,
+                bubbles,
+                sessions,
+              ) {
+                val ordered = ArrayList<OverlayStripBubble>(ChatHeadConstants.MAX_VISIBLE_BUBBLES)
+                val seenPeers = HashSet<String>()
+                if (activePeerUid.isNotBlank()) {
+                  seenPeers.add(activePeerUid)
+                  val activeBubbleId = activeOverlay?.bubbleId ?: overlay.bubbleId
+                  val activeDisplayName =
+                    uiState.peerName.ifBlank { activeOverlay?.peerName ?: overlay.peerName }
+                  ordered.add(
+                    OverlayStripBubble(
+                      id = activeBubbleId,
+                      peerUid = activePeerUid,
+                      displayName = activeDisplayName,
+                      firstName = uiState.peerFirstName,
+                      photoUrl = uiState.peerPhotoUrl ?: activeOverlay?.photoUrl,
+                      unreadCount = 0,
+                      isOnline = uiState.peerIsOnline && !uiState.isIncomingRequest,
+                      isActive = true,
+                    )
+                  )
+                }
+                val unreadByPeer =
+                  bubbles
+                    .filter { !it.isGeneric && !it.peerUid.isNullOrBlank() }
+                    .associate { it.peerUid!! to it.unreadCount }
+                bubbles.forEach { bubble ->
+                  if (ordered.size >= ChatHeadConstants.MAX_VISIBLE_BUBBLES) return@forEach
+                  val peer = bubble.peerUid
+                  if (bubble.isGeneric || peer.isNullOrBlank() || !seenPeers.add(peer)) return@forEach
+                  ordered.add(
+                    OverlayStripBubble(
+                      id = bubble.id,
+                      peerUid = peer,
+                      displayName = bubble.displayName.orEmpty(),
+                      photoUrl = bubble.photoUrl,
+                      unreadCount = bubble.unreadCount,
+                      isOnline = false,
+                      isActive = false,
+                    )
+                  )
+                }
+                sessions.values.forEach { session ->
+                  if (ordered.size >= ChatHeadConstants.MAX_VISIBLE_BUBBLES) return@forEach
+                  if (session.peerUid.isBlank() || !seenPeers.add(session.peerUid)) return@forEach
+                  ordered.add(
+                    OverlayStripBubble(
+                      id = session.bubbleId,
+                      peerUid = session.peerUid,
+                      displayName = session.peerName,
+                      photoUrl = session.photoUrl,
+                      unreadCount = unreadByPeer[session.peerUid] ?: 0,
+                      isOnline = false,
+                      isActive = false,
+                    )
+                  )
+                }
+                ordered
+              }
             LocalizedLayoutProvider(appLanguage = prefs.language) { localeState ->
               SideEffect {
                 val targetDir =
@@ -733,9 +810,21 @@ class ChatHeadService : Service() {
                 isArabic = localeState.isArabic,
               ) {
                 CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
-                  key(uiState.peerUid.ifBlank { overlay.peerUid }) {
+                  key(activePeerUid) {
                     ChatOverlayContent(
                       uiState = uiState,
+                      stripBubbles = stripBubbles,
+                      onSelectBubble = { selected ->
+                        controller.openOverlay(
+                          ChatHeadBubble(
+                            id = selected.id,
+                            peerUid = selected.peerUid,
+                            displayName = selected.displayName,
+                            photoUrl = selected.photoUrl,
+                            unreadCount = selected.unreadCount.coerceAtLeast(1),
+                          )
+                        )
+                      },
                       onMinimize = { controller.minimizeOverlay() },
                       onClose = { controller.closeOverlay(removeBubble = true) },
                       onSendMessage = { text -> coordinator.sendMessage(text) },
@@ -782,6 +871,7 @@ class ChatHeadService : Service() {
         overlayParams = params
         overlayLifecycleOwner = lifecycleOwner
         isOverlayVisible.value = true
+        bubbleViews.values.forEach { it.view.visibility = View.GONE }
         val activeCount = bubbleViews.size + 1
         if (isForegroundStarted) {
           startForegroundSafely(activeCount)
@@ -814,6 +904,7 @@ class ChatHeadService : Service() {
     }
     overlayLifecycleOwner?.onDestroy()
     overlayLifecycleOwner = null
+    bubbleViews.values.forEach { it.view.visibility = View.VISIBLE }
   }
 
   private fun openConversationFromBubble(bubble: ChatHeadBubble) {

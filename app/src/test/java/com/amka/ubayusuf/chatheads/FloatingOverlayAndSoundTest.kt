@@ -13,6 +13,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -21,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
@@ -852,10 +855,23 @@ class FloatingOverlayAndSoundTest {
   }
 
   @Test
-  fun `floating Messenger overlay draws 54dp circular avatar, gradient scrim, online dot, lock, and close over fullscreen chat`() {
+  fun `floating overlay renders top bubble strip, rounded sheet, solid non-overlapping header, and clipped message list`() {
     var minimized = false
     var closed = false
     val nowMs = System.currentTimeMillis()
+    val messages =
+      (1..20).map { i ->
+        MessageEntity(
+          messageId = "m$i",
+          conversationId = "c1",
+          senderUid = if (i % 2 == 0) "uid_self" else "uid_amer",
+          recipientUid = if (i % 2 == 0) "uid_amer" else "uid_self",
+          bodyText = "Message number $i",
+          sentAtMs = nowMs - (20 - i) * 60_000L,
+          expiresAtMs = nowMs + 86_400_000L,
+          deliveryStatus = MessageEntity.STATUS_DELIVERED,
+        )
+      }
     val state =
       ChatOverlayUiState(
         selfUid = "uid_self",
@@ -864,10 +880,7 @@ class FloatingOverlayAndSoundTest {
         peerFirstName = "عامر",
         peerIsOnline = true,
         peerLastSeenAtMs = null,
-        messages =
-          listOf(
-            MessageEntity("m1", "c1", "uid_amer", "uid_self", "Hello", sentAtMs = nowMs, expiresAtMs = nowMs + 60_000L, deliveryStatus = MessageEntity.STATUS_DELIVERED)
-          ),
+        messages = messages,
       )
 
     composeRule.setContent {
@@ -889,30 +902,169 @@ class FloatingOverlayAndSoundTest {
 
     composeRule.waitForIdle()
     val rootBounds = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val stripBounds = composeRule.onNodeWithTag("overlay_bubble_strip").getUnclippedBoundsInRoot()
     val sheetBounds = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
+    val headerBounds = composeRule.onNodeWithTag("overlay_header").getUnclippedBoundsInRoot()
+    val messageAreaBounds = composeRule.onNodeWithTag("overlay_message_area").getUnclippedBoundsInRoot()
     val listBounds = composeRule.onNodeWithTag("overlay_message_list").getUnclippedBoundsInRoot()
+    val composerBounds = composeRule.onNodeWithTag("overlay_composer_bar").getUnclippedBoundsInRoot()
+
+    // Top bubble strip sits strictly above the rounded chat sheet.
+    assertTrue("Expected strip above sheet: strip=$stripBounds sheet=$sheetBounds", stripBounds.bottom <= sheetBounds.top)
     assertEquals(rootBounds.left, sheetBounds.left)
     assertEquals(rootBounds.right, sheetBounds.right)
-    assertEquals(rootBounds.top, sheetBounds.top)
+    assertTrue("Expected sheet top below root top: root=$rootBounds sheet=$sheetBounds", sheetBounds.top > rootBounds.top)
     assertEquals(rootBounds.bottom, sheetBounds.bottom)
-    // Message list starts at the top behind the floating gradient scrim (no solid opaque header band).
-    assertEquals(rootBounds.top, listBounds.top)
-    composeRule.onNodeWithTag("overlay_header_scrim").assertIsDisplayed()
+
+    // Solid opaque header with zero gradient scrim and strictly non-overlapping message list.
+    composeRule.onNodeWithTag("overlay_header_scrim").assertDoesNotExist()
+    assertTrue("Expected header height >= 64dp, got $headerBounds", headerBounds.height.value >= 63.5f)
+    assertTrue(
+      "Expected message area strictly below header: header=$headerBounds area=$messageAreaBounds",
+      messageAreaBounds.top >= headerBounds.bottom,
+    )
+    assertTrue(
+      "Expected message list strictly below header: header=$headerBounds list=$listBounds",
+      listBounds.top >= headerBounds.bottom,
+    )
+    assertTrue(
+      "Expected message area above composer: area=$messageAreaBounds composer=$composerBounds",
+      messageAreaBounds.bottom <= composerBounds.top,
+    )
+
+    val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
+    val lastBubbleBounds = composeRule.onNodeWithTag("message_bubble_m20").getUnclippedBoundsInRoot()
+    assertTrue(
+      "Expected message bubble not to overlap header: bubble=$lastBubbleBounds header=$headerBounds",
+      lastBubbleBounds.top >= headerBounds.bottom,
+    )
+    assertTrue(
+      "Expected message bubble not to overlap close button: bubble=$lastBubbleBounds close=$closeBounds",
+      lastBubbleBounds.top >= closeBounds.bottom,
+    )
 
     val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
-    assertTrue("Expected 54dp floating avatar, got $avatarBounds", avatarBounds.width.value >= 53.5f && avatarBounds.height.value >= 53.5f)
+    assertTrue("Expected >= 48dp avatar touch target, got $avatarBounds", avatarBounds.width.value >= 47.5f && avatarBounds.height.value >= 47.5f)
     composeRule.onNodeWithTag("overlay_header_name").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("Active now").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_header_lock_icon").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_close_button").assertIsDisplayed()
 
-    // Tapping floating avatar minimizes; tapping close closes.
+    // Tapping header avatar minimizes; tapping close closes.
     composeRule.onNodeWithTag("overlay_header_avatar").performClick()
     assertTrue(minimized)
     assertFalse(closed)
     composeRule.onNodeWithTag("overlay_close_button").performClick()
     assertTrue(closed)
+  }
+
+  @Test
+  fun `top floating bubble strip switches peers, shows unread badge, and minimizes on active bubble tap`() {
+    var minimizedCount = 0
+    var selectedPeer: String? = null
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "peer_a",
+        peerName = "Alice",
+        peerFirstName = "Alice",
+        peerIsOnline = true,
+      )
+    val strip =
+      listOf(
+        OverlayStripBubble(
+          id = "peer_a",
+          peerUid = "peer_a",
+          displayName = "Alice",
+          firstName = "Alice",
+          unreadCount = 0,
+          isOnline = true,
+          isActive = true,
+        ),
+        OverlayStripBubble(
+          id = "peer_b",
+          peerUid = "peer_b",
+          displayName = "Bob",
+          firstName = "Bob",
+          unreadCount = 3,
+          isOnline = false,
+          isActive = false,
+        ),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            stripBubbles = strip,
+            onSelectBubble = { selectedPeer = it.peerUid },
+            onMinimize = { minimizedCount++ },
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_strip_online_dot_peer_a", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_strip_unread_peer_b", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("3", useUnmergedTree = true).assertIsDisplayed()
+
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").performClick()
+    assertEquals("peer_b", selectedPeer)
+    assertEquals(0, minimizedCount)
+
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").performClick()
+    assertEquals(1, minimizedCount)
+  }
+
+  @Test
+  fun `pill composer disables send when empty, sends trimmed text, and clears draft`() {
+    val sentMessages = mutableListOf<String>()
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "peer_a",
+        peerName = "Alice",
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = { sentMessages.add(it) },
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Message").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_send_button").assertIsNotEnabled()
+
+    composeRule.onNodeWithTag("overlay_message_input").performTextInput("   ")
+    composeRule.onNodeWithTag("overlay_send_button").assertIsNotEnabled()
+
+    composeRule.onNodeWithTag("overlay_message_input").performTextInput("Salaam")
+    composeRule.onNodeWithTag("overlay_send_button").assertIsEnabled().performClick()
+    assertEquals(listOf("Salaam"), sentMessages)
+    composeRule.onNodeWithTag("overlay_send_button").assertIsNotEnabled()
   }
 
   @Test
@@ -1186,8 +1338,12 @@ class FloatingOverlayAndSoundTest {
 
     composeRule.waitForIdle()
     val rootA = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val stripA = composeRule.onNodeWithTag("overlay_bubble_strip").getUnclippedBoundsInRoot()
     val sheetA = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
-    assertEquals(rootA, sheetA)
+    assertTrue(stripA.bottom <= sheetA.top)
+    assertTrue(sheetA.top > rootA.top)
+    assertEquals(rootA.bottom, sheetA.bottom)
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertIsDisplayed()
     composeRule.onNodeWithText("Alice").assertIsDisplayed()
     composeRule.onNodeWithText("Bob").assertDoesNotExist()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
@@ -1202,8 +1358,13 @@ class FloatingOverlayAndSoundTest {
       )
     composeRule.waitForIdle()
     val rootB = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val stripB = composeRule.onNodeWithTag("overlay_bubble_strip").getUnclippedBoundsInRoot()
     val sheetB = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
-    assertEquals(rootB, sheetB)
+    assertTrue(stripB.bottom <= sheetB.top)
+    assertTrue(sheetB.top > rootB.top)
+    assertEquals(rootB.bottom, sheetB.bottom)
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertDoesNotExist()
     composeRule.onNodeWithText("Bob").assertIsDisplayed()
     composeRule.onNodeWithText("Alice").assertDoesNotExist()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertDoesNotExist()
