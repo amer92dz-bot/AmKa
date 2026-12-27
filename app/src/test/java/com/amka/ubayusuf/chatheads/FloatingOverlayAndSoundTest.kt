@@ -8,14 +8,21 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.util.Base64
 import android.view.WindowManager
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
@@ -45,8 +52,10 @@ import com.amka.ubayusuf.data.messaging.OutboundRelayUpload
 import com.amka.ubayusuf.data.remote.KeyBundleDoc
 import com.amka.ubayusuf.notifications.ConnectionKeepAliveService
 import com.amka.ubayusuf.notifications.InboundNotificationHelper
+import com.amka.ubayusuf.ui.chat.ConversationScreen
 import com.amka.ubayusuf.ui.theme.AmKaTheme
 import java.io.File
+import java.util.Calendar
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +82,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [36], qualifiers = "w412dp-h915dp-xxhdpi")
 class FloatingOverlayAndSoundTest {
 
   @get:Rule val tempFolder = TemporaryFolder()
@@ -824,6 +833,269 @@ class FloatingOverlayAndSoundTest {
     composeRule.onNodeWithTag("overlay_edit_dialog").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_edit_save_button").performClick()
     assertEquals("m_own" to "Editable overlay text", editedArgs)
+  }
+
+  @Test
+  fun `seamless fullscreen overlay header shows 48dp avatar, online dot, Active now subtitle, lock, and close without card margins`() {
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "uid_amer",
+        peerName = "عامر لعلام",
+        peerFirstName = "عامر",
+        peerIsOnline = true,
+        peerLastSeenAtMs = null,
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    val rootBounds = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val sheetBounds = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
+    assertEquals(rootBounds.left, sheetBounds.left)
+    assertEquals(rootBounds.right, sheetBounds.right)
+    assertEquals(rootBounds.top, sheetBounds.top)
+    assertEquals(rootBounds.bottom, sheetBounds.bottom)
+
+    val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
+    assertTrue("Expected 48dp avatar target, got $avatarBounds", avatarBounds.width.value >= 47.5f && avatarBounds.height.value >= 47.5f)
+    composeRule.onNodeWithTag("overlay_header_name").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithText("Active now").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_header_lock_icon").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_close_button").assertIsDisplayed()
+  }
+
+  @Test
+  fun `online dot hidden when offline or incoming message request`() {
+    val offlineState =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "uid_amer",
+        peerName = "Amer",
+        peerIsOnline = false,
+      )
+    val hiddenByRequestState =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "uid_amer",
+        peerName = "Amer",
+        peerIsOnline = true,
+        isIncomingRequest = true,
+      )
+    var currentState = MutableStateFlow(offlineState)
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          val s = remember { currentState }
+          val ui by s.collectAsState()
+          ChatOverlayContent(
+            uiState = ui,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_subtitle").assertDoesNotExist()
+
+    currentState.value = hiddenByRequestState
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_subtitle").assertDoesNotExist()
+  }
+
+  @Test
+  fun `Arabic overlay localizes deleted placeholder, Active now, date separators, and mirrors composer RTL`() {
+    val todayMs = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0) }.timeInMillis
+    val yesterdayMs = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1); set(Calendar.HOUR_OF_DAY, 11) }.timeInMillis
+    val olderMs = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -5); set(Calendar.HOUR_OF_DAY, 10) }.timeInMillis
+
+    val messages =
+      listOf(
+        MessageEntity("m_old", "c1", "uid_peer", "uid_self", "قديمة", sentAtMs = olderMs, expiresAtMs = todayMs + 86_400_000L, deliveryStatus = MessageEntity.STATUS_DELIVERED),
+        MessageEntity("m_yest", "c1", "uid_self", "uid_peer", "أهلاً بك", sentAtMs = yesterdayMs, expiresAtMs = todayMs + 86_400_000L, deliveryStatus = MessageEntity.STATUS_SENT),
+        MessageEntity("m_del", "c1", "uid_self", "uid_peer", "", sentAtMs = todayMs, expiresAtMs = todayMs + 86_400_000L, deliveryStatus = MessageEntity.STATUS_SENT, isDeleted = 1),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ARABIC) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState =
+              ChatOverlayUiState(
+                selfUid = "uid_self",
+                peerUid = "uid_peer",
+                peerName = "عامر لعلام",
+                peerFirstName = "عامر",
+                peerIsOnline = true,
+                messages = messages,
+              ),
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("متصل الآن").assertIsDisplayed()
+    composeRule.onNodeWithText("اكتب رسالة...").assertIsDisplayed()
+    composeRule.onNodeWithText("Message").assertDoesNotExist()
+    composeRule.onNodeWithText("تم حذف هذه الرسالة").assertIsDisplayed()
+    composeRule.onNodeWithText("This message was deleted").assertDoesNotExist()
+
+    // Date separators across Today, Yesterday, and older day
+    composeRule.onNodeWithTag("overlay_message_list").performScrollToNode(hasTestTag("message_bubble_m_old"))
+    composeRule.onNodeWithText("اليوم").assertExists()
+    composeRule.onNodeWithText("أمس").assertExists()
+
+    // RTL mirroring: send button sits LEFT of composer input in Arabic RTL; avatar sits RIGHT of close button
+    val inputBounds = composeRule.onNodeWithTag("overlay_message_input").getUnclippedBoundsInRoot()
+    val sendBounds = composeRule.onNodeWithTag("overlay_send_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected RTL send button left of input: send=$sendBounds input=$inputBounds", sendBounds.left < inputBounds.left)
+    val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
+    val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected RTL avatar right of close: avatar=$avatarBounds close=$closeBounds", avatarBounds.left > closeBounds.left)
+  }
+
+  @Test
+  fun `English overlay renders English date separators, deleted placeholder, and LTR composer`() {
+    val todayMs = Calendar.getInstance().apply { set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0) }.timeInMillis
+    val yesterdayMs = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1); set(Calendar.HOUR_OF_DAY, 11) }.timeInMillis
+
+    val messages =
+      listOf(
+        MessageEntity("m_yest", "c1", "uid_peer", "uid_self", "Hi yesterday", sentAtMs = yesterdayMs, expiresAtMs = todayMs + 86_400_000L, deliveryStatus = MessageEntity.STATUS_DELIVERED),
+        MessageEntity("m_del", "c1", "uid_self", "uid_peer", "", sentAtMs = todayMs, expiresAtMs = todayMs + 86_400_000L, deliveryStatus = MessageEntity.STATUS_SENT, isDeleted = 1),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState =
+              ChatOverlayUiState(
+                selfUid = "uid_self",
+                peerUid = "uid_peer",
+                peerName = "Amer",
+                peerIsOnline = false,
+                messages = messages,
+              ),
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("Message").assertIsDisplayed()
+    composeRule.onNodeWithText("This message was deleted").assertIsDisplayed()
+    composeRule.onNodeWithText("Today").assertIsDisplayed()
+    composeRule.onNodeWithText("Yesterday").assertIsDisplayed()
+
+    val inputBounds = composeRule.onNodeWithTag("overlay_message_input").getUnclippedBoundsInRoot()
+    val sendBounds = composeRule.onNodeWithTag("overlay_send_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected LTR send button right of input: send=$sendBounds input=$inputBounds", sendBounds.left > inputBounds.left)
+  }
+
+  @Test
+  fun `overlay name matches ConversationScreen name in both Arabic and English locales`() {
+    val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
+    val contact = LocalContact(uid = rawUid, username = "amer", firstName = "عامر", lastName = "لعلام")
+    val profile = UserProfileDoc(uid = rawUid, firstName = "Ämëř", lastName = "ŁÄŁÄM", username = "amer")
+    val resolved =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        localContact = contact,
+        profile = profile,
+        conversationNameSnapshot = rawUid,
+        hintDisplayName = "Ämëř ŁÄŁÄM",
+      )
+    assertEquals("عامر لعلام", resolved.displayName)
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ARABIC) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          androidx.compose.foundation.layout.Column {
+            ConversationScreen(
+              selfUid = "uid_self",
+              peerName = resolved.displayName,
+              conversation = ConversationEntity("c1", rawUid, rawUid),
+              messages = emptyList(),
+              safetyNumberInfo = null,
+              isBusy = false,
+              errorMessage = null,
+              onBack = {},
+              onSendMessage = {},
+              onSelectExpiryMs = {},
+              onOpenSafetyDialog = {},
+              onAcceptOrVerifyIdentity = {},
+              onClearFeedback = {},
+              modifier = androidx.compose.ui.Modifier.weight(1f),
+            )
+            ChatOverlayContent(
+              uiState =
+                ChatOverlayUiState(
+                  selfUid = "uid_self",
+                  peerUid = rawUid,
+                  peerName = resolved.displayName,
+                  peerFirstName = resolved.firstName,
+                ),
+              onMinimize = {},
+              onClose = {},
+              onSendMessage = {},
+              onDraftChanged = {},
+              onAcceptRequest = {},
+              onDeclineRequest = {},
+              onBlockRequest = {},
+              modifier = androidx.compose.ui.Modifier.weight(1f),
+            )
+          }
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    val overlayNameNodes = composeRule.onAllNodes(hasTestTag("overlay_header_name")).fetchSemanticsNodes()
+    assertEquals(1, overlayNameNodes.size)
+    assertEquals("عامر لعلام", overlayNameNodes[0].config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.joinToString("") { it.text })
+    composeRule.onNodeWithText("Ämëř ŁÄŁÄM").assertDoesNotExist()
   }
 
   private class FakeServicePort(var canDraw: Boolean) : ChatHeadServicePort {

@@ -74,6 +74,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.text.input.ImeAction
+import com.amka.ubayusuf.chatheads.PeerDisplayNameResolver
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.data.remote.UserProfileDoc
 import com.amka.ubayusuf.ui.ContactLookupErrorReason
@@ -100,6 +101,10 @@ fun ChatsTab(
   val membersByUid =
     remember(familyOverviews) {
       familyOverviews.associateBy { it.profile.uid }
+    }
+  val contactsByUid =
+    remember(localContacts) {
+      localContacts.associateBy { it.uid }
     }
   val addedContactsWithoutThread =
     remember(localContacts, conversations) {
@@ -259,9 +264,16 @@ fun ChatsTab(
             items(conversations, key = { it.conversationId }) { conv ->
               val peerOverview = membersByUid[conv.peerUid]
               val peerProfile = peerOverview?.profile
+              val localContact = contactsByUid[conv.peerUid]
+              val resolved =
+                PeerDisplayNameResolver.resolve(
+                  peerUid = conv.peerUid,
+                  localContact = localContact,
+                  profile = peerProfile,
+                  conversationNameSnapshot = conv.peerNameSnapshot,
+                )
               val displayName =
-                peerProfile?.fullName?.ifBlank { null }
-                  ?: conv.peerNameSnapshot.ifBlank { conv.peerUid }
+                resolved.displayName.ifBlank { stringResource(R.string.chat_overlay_family_member) }
               val peerIsOnline =
                 peerOverview?.isOnline == true && peerProfile?.hideOnlineStatus == false
               val peerLastSeenAtMs =
@@ -269,8 +281,8 @@ fun ChatsTab(
               ConversationRow(
                 conversation = conv,
                 displayName = displayName,
-                firstName = peerProfile?.firstName,
-                photoUrl = peerProfile?.photoUrl,
+                firstName = resolved.firstName ?: peerProfile?.firstName,
+                photoUrl = resolved.photoUrl ?: peerProfile?.photoUrl,
                 isOnline = peerIsOnline,
                 lastSeenAtMs = peerLastSeenAtMs,
                 onClick = { onOpenChatWithMember(conv.peerUid, displayName) },
@@ -290,7 +302,14 @@ fun ChatsTab(
             items(addedContactsWithoutThread, key = { "contact_${it.uid}" }) { contact ->
               val peerOverview = membersByUid[contact.uid]
               val peerProfile = peerOverview?.profile
-              val displayName = peerProfile?.fullName?.ifBlank { null } ?: contact.fullName
+              val resolved =
+                PeerDisplayNameResolver.resolve(
+                  peerUid = contact.uid,
+                  localContact = contact,
+                  profile = peerProfile,
+                )
+              val displayName =
+                resolved.displayName.ifBlank { stringResource(R.string.chat_overlay_family_member) }
               val peerIsOnline =
                 peerOverview?.isOnline == true && peerProfile?.hideOnlineStatus == false
               val peerLastSeenAtMs =
@@ -298,8 +317,8 @@ fun ChatsTab(
               AddedContactRow(
                 contact = contact,
                 displayName = displayName,
-                firstName = peerProfile?.firstName ?: contact.firstName,
-                photoUrl = peerProfile?.photoUrl ?: contact.photoUrl,
+                firstName = resolved.firstName ?: peerProfile?.firstName ?: contact.firstName,
+                photoUrl = resolved.photoUrl ?: peerProfile?.photoUrl ?: contact.photoUrl,
                 isOnline = peerIsOnline,
                 lastSeenAtMs = peerLastSeenAtMs,
                 onClick = { onOpenChatWithMember(contact.uid, displayName) },
@@ -653,15 +672,22 @@ fun ChatsTab(
                 items(messageRequests, key = { it.conversationId }) { req ->
                   val peerOverview = membersByUid[req.peerUid]
                   val peerProfile = peerOverview?.profile
+                  val localContact = contactsByUid[req.peerUid]
+                  val resolved =
+                    PeerDisplayNameResolver.resolve(
+                      peerUid = req.peerUid,
+                      localContact = localContact,
+                      profile = peerProfile,
+                      conversationNameSnapshot = req.peerNameSnapshot,
+                    )
                   val displayName =
-                    peerProfile?.fullName?.ifBlank { null }
-                      ?: req.peerNameSnapshot.ifBlank { req.peerUid }
+                    resolved.displayName.ifBlank { stringResource(R.string.chat_overlay_family_member) }
                   MessageRequestRow(
                     conversation = req,
                     displayName = displayName,
                     username = peerProfile?.username,
-                    firstName = peerProfile?.firstName,
-                    photoUrl = peerProfile?.photoUrl,
+                    firstName = resolved.firstName ?: peerProfile?.firstName,
+                    photoUrl = resolved.photoUrl ?: peerProfile?.photoUrl,
                     onClick = {
                       showMessageRequestsSheet = false
                       onOpenChatWithMember(req.peerUid, displayName)

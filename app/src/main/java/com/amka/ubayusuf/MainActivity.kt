@@ -327,11 +327,23 @@ fun AmKaRootContent(
           val peerOverview =
             uiState.familyOverviews.firstOrNull { it.profile.uid == activeConv.peerUid }
           val peerProfile = peerOverview?.profile
+          val localContact =
+            uiState.localContacts.firstOrNull { it.uid == activeConv.peerUid }
+          val resolvedPeer =
+            com.amka.ubayusuf.chatheads.PeerDisplayNameResolver.resolve(
+              peerUid = activeConv.peerUid,
+              localContact = localContact,
+              profile = peerProfile,
+              conversationNameSnapshot = activeConv.conversation?.peerNameSnapshot,
+              hintDisplayName = activeConv.peerName,
+            )
+          val canonicalPeerName =
+            resolvedPeer.displayName.ifBlank { stringResource(R.string.chat_overlay_family_member) }
           val isIncomingRequest =
             activeConv.conversation?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
           ConversationScreen(
             selfUid = gate.profile.uid,
-            peerName = activeConv.peerName,
+            peerName = canonicalPeerName,
             conversation = activeConv.conversation,
             messages = activeConv.messages,
             safetyNumberInfo = activeConv.safetyNumberInfo,
@@ -349,8 +361,8 @@ fun AmKaRootContent(
             onAcceptOrVerifyIdentity = onVerifyOrAcceptIdentity,
             onClearFeedback = onClearFeedback,
             peerUid = activeConv.peerUid,
-            peerFirstName = peerProfile?.firstName,
-            peerPhotoUrl = peerProfile?.photoUrl,
+            peerFirstName = resolvedPeer.firstName ?: peerProfile?.firstName,
+            peerPhotoUrl = resolvedPeer.photoUrl ?: peerProfile?.photoUrl,
             peerIsOnline =
               !isIncomingRequest &&
                 peerOverview?.isOnline == true &&
@@ -371,7 +383,7 @@ fun AmKaRootContent(
             onDeleteForBoth = onDeleteForBoth,
             onOpenInFloatingWindow =
               onOpenInFloatingWindow?.let { callback ->
-                { callback(activeConv.peerUid, activeConv.peerName, peerProfile?.photoUrl) }
+                { callback(activeConv.peerUid, canonicalPeerName, resolvedPeer.photoUrl ?: peerProfile?.photoUrl) }
               },
           )
         } else {

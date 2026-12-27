@@ -109,11 +109,13 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.amka.ubayusuf.R
+import com.amka.ubayusuf.core.i18n.LocalResolvedLocaleState
 import com.amka.ubayusuf.data.local.ConversationEntity
 import com.amka.ubayusuf.data.local.MessageEntity
 import com.amka.ubayusuf.data.messaging.LocalAttachmentStorage
@@ -130,6 +132,7 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 
 data class PendingAttachmentPreview(
   val fileName: String,
@@ -1206,10 +1209,15 @@ internal fun MessageBubble(
   onDeleteForMe: (() -> Unit)? = null,
   onDeleteForBoth: (() -> Unit)? = null,
   onLongPressOverride: ((MessageEntity) -> Unit)? = null,
+  bubbleHorizontalPadding: Dp = 12.dp,
+  bubbleVerticalPadding: Dp = 10.dp,
+  groupedWithPrevious: Boolean = false,
+  groupedWithNext: Boolean = false,
 ) {
+  val locale = LocalResolvedLocaleState.current?.locale ?: Locale.getDefault()
   val timeText =
-    remember(message.sentAtMs) {
-      DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.sentAtMs))
+    remember(message.sentAtMs, locale) {
+      DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(message.sentAtMs))
     }
 
   val isDeleted = message.isDeleted != 0
@@ -1244,10 +1252,10 @@ internal fun MessageBubble(
     else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
   val bubbleShape =
     RoundedCornerShape(
-      topStart = 20.dp,
-      topEnd = 20.dp,
-      bottomEnd = if (isMine) 6.dp else 20.dp,
-      bottomStart = if (isMine) 20.dp else 6.dp,
+      topStart = if (!isMine && groupedWithPrevious) 8.dp else 20.dp,
+      topEnd = if (isMine && groupedWithPrevious) 8.dp else 20.dp,
+      bottomEnd = if (isMine) (if (groupedWithNext) 8.dp else 6.dp) else 20.dp,
+      bottomStart = if (isMine) 20.dp else (if (groupedWithNext) 8.dp else 6.dp),
     )
 
   val hasAttachment = !isDeleted && !message.mediaType.isNullOrBlank()
@@ -1291,8 +1299,8 @@ internal fun MessageBubble(
             ),
       ) {
         Column(
-          modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.padding(horizontal = bubbleHorizontalPadding, vertical = bubbleVerticalPadding),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
           if (isDeleted) {
             Row(
@@ -1608,9 +1616,10 @@ internal fun formatLastSeenText(lastSeenAtMs: Long): String {
       timeInMillis = nowMs
       add(Calendar.DAY_OF_YEAR, -1)
     }
+  val locale = LocalResolvedLocaleState.current?.locale ?: Locale.getDefault()
   val timeText =
-    remember(lastSeenAtMs) {
-      DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(lastSeenAtMs))
+    remember(lastSeenAtMs, locale) {
+      DateFormat.getTimeInstance(DateFormat.SHORT, locale).format(Date(lastSeenAtMs))
     }
   return when {
     targetCal.get(Calendar.YEAR) == todayCal.get(Calendar.YEAR) &&
@@ -1621,8 +1630,8 @@ internal fun formatLastSeenText(lastSeenAtMs: Long): String {
       stringResource(R.string.chat_last_seen_yesterday, timeText)
     else -> {
       val dateText =
-        remember(lastSeenAtMs) {
-          DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(lastSeenAtMs))
+        remember(lastSeenAtMs, locale) {
+          DateFormat.getDateInstance(DateFormat.MEDIUM, locale).format(Date(lastSeenAtMs))
         }
       stringResource(R.string.chat_last_seen_at, dateText)
     }

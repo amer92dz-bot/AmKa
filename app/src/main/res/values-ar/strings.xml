@@ -347,6 +347,9 @@
     <string name="chat_overlay_drag_desc">اسحب لتحريك نافذة الدردشة</string>
     <string name="chat_overlay_input_hint">اكتب رسالة...</string>
     <string name="chat_overlay_family_member">عضو العائلة</string>
+    <string name="chat_overlay_active_now">متصل الآن</string>
+    <string name="chat_date_today">اليوم</string>
+    <string name="chat_date_yesterday">أمس</string>
     <string name="chat_open_in_floating_window">فتح في نافذة عائمة</string>
     <string name="chat_overlay_permission_required">فعّل إذن «الظهور فوق التطبيقات الأخرى» من الإعدادات لفتح نافذة دردشة عائمة.</string>
 

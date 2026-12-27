@@ -34,6 +34,8 @@ data class ChatOverlayUiState(
   val peerName: String = "",
   val peerFirstName: String? = null,
   val peerPhotoUrl: String? = null,
+  val peerIsOnline: Boolean = false,
+  val peerLastSeenAtMs: Long? = null,
   val conversationId: String = "",
   val conversation: ConversationEntity? = null,
   val messages: List<MessageEntity> = emptyList(),
@@ -135,15 +137,34 @@ class ChatOverlayCoordinator(
                 ) { conv, messages, peerTyping ->
                   Triple(conv, messages, peerTyping)
                 }
+              val liveOverviewFlow =
+                authRepo
+                  ?.observeKnownPeerOverviews(
+                    currentUid = selfUid,
+                    peerUids = listOf(overlay.peerUid),
+                    fallbackContacts = emptyMap(),
+                  )
+                  ?.onStart { emit(emptyList()) }
+                  ?: flowOf(emptyList())
               val identityFlow =
                 combine(
                   prefsRepo.observeLocalContacts(selfUid).onStart { emit(emptyList()) },
                   observeCachedMember(selfUid, overlay.peerUid).onStart { emit(null) },
                   fetchedPeerProfile,
-                ) { contacts, cachedMember, profile ->
-                  Triple(contacts.firstOrNull { it.uid == overlay.peerUid }, cachedMember, profile)
+                  liveOverviewFlow,
+                ) { contacts, cachedMember, fetchedProfile, overviews ->
+                  val overview = overviews.firstOrNull { it.profile.uid == overlay.peerUid }
+                  val effectiveProfile =
+                    overview?.profile?.takeIf { it.uid == overlay.peerUid }
+                      ?: fetchedProfile?.takeIf { it.uid == overlay.peerUid }
+                  Triple(
+                    contacts.firstOrNull { it.uid == overlay.peerUid },
+                    cachedMember,
+                    overview to effectiveProfile,
+                  )
                 }
-              combine(coreFlow, identityFlow) { (conv, messages, peerTyping), (localContact, cachedMember, profile) ->
+              combine(coreFlow, identityFlow) { (conv, messages, peerTyping), (localContact, cachedMember, overviewAndProfile) ->
+                val (overview, profile) = overviewAndProfile
                 val isIncomingPending =
                   conv?.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
                 val isOutgoingPending =
@@ -165,17 +186,29 @@ class ChatOverlayCoordinator(
                   PeerDisplayNameResolver.resolve(
                     peerUid = overlay.peerUid,
                     localContact = localContact,
-                    profile = profile?.takeIf { it.uid == overlay.peerUid },
+                    profile = profile,
                     cachedMember = cachedMember,
                     conversationNameSnapshot = conv?.peerNameSnapshot,
                     hintDisplayName = overlay.peerName,
                   )
+                val peerIsOnline =
+                  !isIncomingPending &&
+                    overview?.isOnline == true &&
+                    overview.profile.hideOnlineStatus == false
+                val peerLastSeenAtMs =
+                  if (!isIncomingPending && overview?.profile?.hideLastSeen == false) {
+                    overview.lastSeenAtMs
+                  } else {
+                    null
+                  }
                 ChatOverlayUiState(
                   selfUid = selfUid,
                   peerUid = overlay.peerUid,
                   peerName = resolved.displayName,
                   peerFirstName = resolved.firstName,
                   peerPhotoUrl = resolved.photoUrl ?: overlay.photoUrl,
+                  peerIsOnline = peerIsOnline,
+                  peerLastSeenAtMs = peerLastSeenAtMs,
                   conversationId = conversationId,
                   conversation = conv,
                   messages = messages,
