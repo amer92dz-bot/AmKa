@@ -2,6 +2,7 @@ package com.amka.ubayusuf.core.i18n
 
 import android.content.Context
 import android.content.res.Configuration
+import android.os.LocaleList
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.compose.runtime.Composable
@@ -87,6 +88,24 @@ fun resolveLocaleState(appLanguage: AppLanguage, systemLocale: Locale = Locale.g
   return ResolvedLocaleState(locale = locale, isArabic = isArabic, layoutDirection = direction)
 }
 
+/**
+ * Builds a configuration-wrapped [Context] whose single primary locale and layout direction
+ * strictly match [locale], avoiding stale secondary English locales inside Service overlays.
+ */
+fun createLocalizedContext(
+  baseContext: Context,
+  baseConfig: Configuration = baseContext.resources.configuration,
+  locale: Locale,
+): Pair<Context, Configuration> {
+  val configCopy =
+    Configuration(baseConfig).apply {
+      setLocale(locale)
+      setLocales(LocaleList(locale))
+      setLayoutDirection(locale)
+    }
+  return baseContext.createConfigurationContext(configCopy) to configCopy
+}
+
 @Composable
 fun LocalizedLayoutProvider(
   appLanguage: AppLanguage,
@@ -98,19 +117,10 @@ fun LocalizedLayoutProvider(
   val systemLocale = baseConfig.locales.get(0) ?: Locale.getDefault()
   val resolved = remember(appLanguage, systemLocale) { resolveLocaleState(appLanguage, systemLocale) }
 
-  val localizedContext: Context
-  val localizedConfig: Configuration
-  remember(baseContext, baseConfig, resolved.locale) {
-    val configCopy = Configuration(baseConfig).apply {
-      setLocale(resolved.locale)
-      setLayoutDirection(resolved.locale)
+  val (localizedContext, localizedConfig) =
+    remember(baseContext, baseConfig, resolved.locale) {
+      createLocalizedContext(baseContext, baseConfig, resolved.locale)
     }
-    val ctxCopy = baseContext.createConfigurationContext(configCopy)
-    Pair(ctxCopy, configCopy)
-  }.let { (ctxCopy, configCopy) ->
-    localizedContext = ctxCopy
-    localizedConfig = configCopy
-  }
 
   val provided = buildList {
     add(LocalContext provides localizedContext)

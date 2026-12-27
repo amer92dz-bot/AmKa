@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.TypedValue
+import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -36,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
@@ -51,6 +53,8 @@ import com.amka.ubayusuf.AmKaApplication
 import com.amka.ubayusuf.MainActivity
 import com.amka.ubayusuf.R
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.core.i18n.createLocalizedContext
+import com.amka.ubayusuf.core.i18n.resolveLocaleState
 import com.amka.ubayusuf.core.preferences.UserPreferences
 import com.amka.ubayusuf.notifications.InboundNotificationHelper
 import com.amka.ubayusuf.ui.theme.AmKaTheme
@@ -690,16 +694,25 @@ class ChatHeadService : Service() {
       val params = createOverlayWindowParams()
       val lifecycleOwner = OverlayLifecycleOwner()
       val appCtx = applicationContext
+      val initialLocale = resolveLocaleState(container.userPreferencesState.value.language)
+      val (localizedBaseCtx, _) =
+        createLocalizedContext(appCtx, appCtx.resources.configuration, initialLocale.locale)
+      val themedOverlayCtx = ContextThemeWrapper(localizedBaseCtx, R.style.Theme_AmKa)
 
       val root =
         BackInterceptFrameLayout(
-          context = appCtx,
+          context = themedOverlayCtx,
           onBackPressed = { controller.minimizeOverlay() },
-        )
+        ).apply {
+          layoutDirection =
+            if (initialLocale.isArabic) View.LAYOUT_DIRECTION_RTL
+            else View.LAYOUT_DIRECTION_LTR
+        }
 
       val composeView =
-        ComposeView(appCtx).apply {
+        ComposeView(themedOverlayCtx).apply {
           setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+          layoutDirection = root.layoutDirection
           setContent {
             val prefs by container.userPreferencesState.collectAsStateWithLifecycle()
             val uiState by coordinator.uiState.collectAsStateWithLifecycle()
@@ -711,26 +724,31 @@ class ChatHeadService : Service() {
                 if (root.layoutDirection != targetDir) {
                   root.layoutDirection = targetDir
                 }
+                if (layoutDirection != targetDir) {
+                  layoutDirection = targetDir
+                }
               }
               AmKaTheme(
                 themeMode = prefs.themeMode,
                 isArabic = localeState.isArabic,
               ) {
                 CompositionLocalProvider(LocalTextStyle provides MaterialTheme.typography.bodyLarge) {
-                  ChatOverlayContent(
-                    uiState = uiState,
-                    onMinimize = { controller.minimizeOverlay() },
-                    onClose = { controller.closeOverlay(removeBubble = true) },
-                    onSendMessage = { text -> coordinator.sendMessage(text) },
-                    onDraftChanged = { text -> coordinator.onDraftChanged(text) },
-                    onAcceptRequest = { coordinator.acceptRequest() },
-                    onDeclineRequest = { coordinator.declineRequest() },
-                    onBlockRequest = { coordinator.blockRequest() },
-                    onClearError = { coordinator.clearError() },
-                    onEditMessage = { id, text -> coordinator.editMessage(id, text) },
-                    onDeleteForMe = { id -> coordinator.deleteMessageForMe(id) },
-                    onDeleteForBoth = { id -> coordinator.deleteMessageForBoth(id) },
-                  )
+                  key(uiState.peerUid.ifBlank { overlay.peerUid }) {
+                    ChatOverlayContent(
+                      uiState = uiState,
+                      onMinimize = { controller.minimizeOverlay() },
+                      onClose = { controller.closeOverlay(removeBubble = true) },
+                      onSendMessage = { text -> coordinator.sendMessage(text) },
+                      onDraftChanged = { text -> coordinator.onDraftChanged(text) },
+                      onAcceptRequest = { coordinator.acceptRequest() },
+                      onDeclineRequest = { coordinator.declineRequest() },
+                      onBlockRequest = { coordinator.blockRequest() },
+                      onClearError = { coordinator.clearError() },
+                      onEditMessage = { id, text -> coordinator.editMessage(id, text) },
+                      onDeleteForMe = { id -> coordinator.deleteMessageForMe(id) },
+                      onDeleteForBoth = { id -> coordinator.deleteMessageForBoth(id) },
+                    )
+                  }
                 }
               }
             }

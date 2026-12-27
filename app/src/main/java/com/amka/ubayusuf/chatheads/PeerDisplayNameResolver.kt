@@ -14,12 +14,14 @@ data class ResolvedPeerDisplay(
 /**
  * Central canonical display-name and avatar resolver for the floating conversation overlay.
  * Priority:
- *  1. Accepted [LocalContact] firstName + lastName (normalized)
- *  2. Loaded [UserProfileDoc] or cached [MemberEntity] firstName + lastName
- *  3. @username from [LocalContact] or [UserProfileDoc]
- *  4. Safe non-UID fallback snapshot (e.g., conversation snapshot / bubble displayName)
- *  5. Empty string (UI displays localized "Family member" / "عضو العائلة")
+ *  1. Authoritative stored [UserProfileDoc] firstName + lastName (normalized)
+ *  2. Cached [MemberEntity] firstName + lastName (cached copy of stored profile)
+ *  3. Accepted [LocalContact] firstName + lastName (normalized)
+ *  4. @username from [UserProfileDoc] or [LocalContact]
+ *  5. Safe non-UID fallback snapshot (e.g., conversation snapshot / bubble displayName)
+ *  6. Empty string (UI displays localized "Family member" / "عضو العائلة")
  *
+ * Never prefers a stale/transliterated Google displayName over a stored Arabic firstName/lastName.
  * Never returns raw peerUid, device IDs, message IDs, or random UID-like tokens.
  */
 object PeerDisplayNameResolver {
@@ -34,10 +36,6 @@ object PeerDisplayNameResolver {
     conversationNameSnapshot: String? = null,
     hintDisplayName: String? = null,
   ): ResolvedPeerDisplay {
-    val cleanContactName =
-      combineNames(localContact?.firstName, localContact?.lastName)
-        ?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
-
     val cleanProfileName =
       combineNames(profile?.firstName, profile?.lastName)
         ?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
@@ -46,8 +44,12 @@ object PeerDisplayNameResolver {
       combineNames(cachedMember?.firstName, cachedMember?.lastName)
         ?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
 
+    val cleanContactName =
+      combineNames(localContact?.firstName, localContact?.lastName)
+        ?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
+
     val cleanUsername =
-      sequenceOf(localContact?.username, profile?.username)
+      sequenceOf(profile?.username, localContact?.username)
         .mapNotNull { normalize(it)?.removePrefix("@")?.takeIf { u -> u.isNotBlank() } }
         .firstOrNull { !isLikelyRawIdentifier(it, peerUid) }
         ?.let { "@$it" }
@@ -61,18 +63,18 @@ object PeerDisplayNameResolver {
         ?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
 
     val displayName =
-      cleanContactName
-        ?: cleanProfileName
+      cleanProfileName
         ?: cleanCachedName
+        ?: cleanContactName
         ?: cleanUsername
         ?: cleanSnapshot
         ?: cleanHint
         ?: ""
 
     val firstName =
-      normalize(localContact?.firstName)?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
-        ?: normalize(profile?.firstName)?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
+      normalize(profile?.firstName)?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
         ?: normalize(cachedMember?.firstName)?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
+        ?: normalize(localContact?.firstName)?.takeUnless { isLikelyRawIdentifier(it, peerUid) }
         ?: displayName.takeIf { it.isNotBlank() && !it.startsWith("@") }
 
     val photoUrl =

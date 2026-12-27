@@ -8,6 +8,7 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.util.Base64
 import android.view.WindowManager
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
@@ -32,6 +34,7 @@ import com.amka.ubayusuf.core.crypto.PeerPreKeyMaterial
 import com.amka.ubayusuf.core.crypto.SignalIdentityManager
 import com.amka.ubayusuf.core.firebase.FirebaseSparkProvider
 import com.amka.ubayusuf.core.i18n.LocalizedLayoutProvider
+import com.amka.ubayusuf.core.i18n.createLocalizedContext
 import com.amka.ubayusuf.core.preferences.AppLanguage
 import com.amka.ubayusuf.core.preferences.LocalContact
 import com.amka.ubayusuf.core.preferences.UserPreferencesRepository
@@ -56,6 +59,7 @@ import com.amka.ubayusuf.ui.chat.ConversationScreen
 import com.amka.ubayusuf.ui.theme.AmKaTheme
 import java.io.File
 import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -464,22 +468,22 @@ class FloatingOverlayAndSoundTest {
   }
 
   @Test
-  fun `PeerDisplayNameResolver prioritizes LocalContact, profile, cached member, username, and rejects raw UIDs`() {
+  fun `PeerDisplayNameResolver prioritizes stored profile, cached member, LocalContact, username, and rejects raw UIDs`() {
     val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
-    val contact =
+    val staleLatinContact =
       LocalContact(
         uid = rawUid,
-        username = "amer92",
-        firstName = "  عامر ",
-        lastName = " لعلام  ",
-        photoUrl = "https://example.com/contact.jpg",
-      )
-    val profile =
-      UserProfileDoc(
-        uid = rawUid,
+        username = "amer_contact",
         firstName = "Ämëř",
         lastName = "ŁÄŁÄM",
-        username = "amer_profile",
+        photoUrl = "https://example.com/contact.jpg",
+      )
+    val authoritativeProfile =
+      UserProfileDoc(
+        uid = rawUid,
+        firstName = "  عامر ",
+        lastName = " لعلام  ",
+        username = "amer92",
         photoUrl = "https://example.com/profile.jpg",
       )
     val cachedMember =
@@ -496,43 +500,45 @@ class FloatingOverlayAndSoundTest {
         updatedAtMs = 1L,
       )
 
-    // 1. LocalContact wins and normalizes whitespace; photoUrl prefers profile like ChatsTab
-    val fromContact =
+    // 1. Authoritative UserProfileDoc Arabic name wins over stale Latin LocalContact and hint
+    val fromProfile =
       PeerDisplayNameResolver.resolve(
         peerUid = rawUid,
-        localContact = contact,
-        profile = profile,
+        localContact = staleLatinContact,
+        profile = authoritativeProfile,
         cachedMember = cachedMember,
         conversationNameSnapshot = rawUid,
         hintDisplayName = "Ämëř ŁÄŁÄM",
       )
-    assertEquals("عامر لعلام", fromContact.displayName)
-    assertEquals("عامر", fromContact.firstName)
-    assertEquals("https://example.com/profile.jpg", fromContact.photoUrl)
-
-    // 2. Falls back to profile when LocalContact is absent
-    val fromProfile =
-      PeerDisplayNameResolver.resolve(
-        peerUid = rawUid,
-        profile = profile.copy(firstName = "عامر", lastName = "لعلام"),
-        conversationNameSnapshot = rawUid,
-      )
     assertEquals("عامر لعلام", fromProfile.displayName)
+    assertEquals("عامر", fromProfile.firstName)
+    assertEquals("https://example.com/profile.jpg", fromProfile.photoUrl)
 
-    // 3. Falls back to cached MemberEntity when contact & profile absent
+    // 2. Cached MemberEntity wins over stale LocalContact when live profile is absent
     val fromCached =
       PeerDisplayNameResolver.resolve(
         peerUid = rawUid,
+        localContact = staleLatinContact,
         cachedMember = cachedMember,
         conversationNameSnapshot = rawUid,
       )
     assertEquals("عامر لعلام", fromCached.displayName)
 
-    // 4. Falls back to @username when names are blank
+    // 3. Falls back to LocalContact when both profile and cached member are absent
+    val fromContact =
+      PeerDisplayNameResolver.resolve(
+        peerUid = rawUid,
+        localContact = staleLatinContact.copy(firstName = "عامر", lastName = "لعلام"),
+        conversationNameSnapshot = rawUid,
+      )
+    assertEquals("عامر لعلام", fromContact.displayName)
+
+    // 4. Falls back to @username when names are blank (profile username preferred)
     val fromUsername =
       PeerDisplayNameResolver.resolve(
         peerUid = rawUid,
-        localContact = LocalContact(uid = rawUid, username = "amer92", firstName = "", lastName = ""),
+        profile = authoritativeProfile.copy(firstName = "", lastName = "", username = "amer92"),
+        localContact = LocalContact(uid = rawUid, username = "old_user", firstName = "", lastName = ""),
         conversationNameSnapshot = rawUid,
       )
     assertEquals("@amer92", fromUsername.displayName)
@@ -623,11 +629,21 @@ class FloatingOverlayAndSoundTest {
         assertEquals("عامر", coordinator.uiState.value.peerFirstName)
         assertEquals("https://example.com/amer.jpg", coordinator.uiState.value.peerPhotoUrl)
 
-        // Adding a LocalContact overrides with accepted contact canonical name
+        // Stale Latin LocalContact must NOT override the authoritative stored/cached Arabic profile name
         prefsRepo.upsertLocalContact(
           "uid_self",
-          LocalContact(uid = rawUid, username = "amer", firstName = "أبو", lastName = "يوسف"),
+          LocalContact(uid = rawUid, username = "amer", firstName = "Ämëř", lastName = "ŁÄŁÄM"),
         )
+        delay(250)
+        assertEquals("عامر لعلام", coordinator.uiState.value.peerName)
+
+        // When no stored/cached profile exists, LocalContact provides the canonical name
+        val peerWithoutProfile = "peer_contact_only"
+        prefsRepo.upsertLocalContact(
+          "uid_self",
+          LocalContact(uid = peerWithoutProfile, username = "abu_yusuf", firstName = "أبو", lastName = "يوسف"),
+        )
+        overlayFlow.value = ActiveOverlayState(bubbleId = peerWithoutProfile, peerUid = peerWithoutProfile, peerName = "")
         val deadline2 = System.currentTimeMillis() + 2_000L
         while (coordinator.uiState.value.peerName != "أبو يوسف" && System.currentTimeMillis() < deadline2) {
           delay(50)
@@ -836,7 +852,10 @@ class FloatingOverlayAndSoundTest {
   }
 
   @Test
-  fun `seamless fullscreen overlay header shows 48dp avatar, online dot, Active now subtitle, lock, and close without card margins`() {
+  fun `floating Messenger overlay draws 54dp circular avatar, gradient scrim, online dot, lock, and close over fullscreen chat`() {
+    var minimized = false
+    var closed = false
+    val nowMs = System.currentTimeMillis()
     val state =
       ChatOverlayUiState(
         selfUid = "uid_self",
@@ -845,6 +864,10 @@ class FloatingOverlayAndSoundTest {
         peerFirstName = "عامر",
         peerIsOnline = true,
         peerLastSeenAtMs = null,
+        messages =
+          listOf(
+            MessageEntity("m1", "c1", "uid_amer", "uid_self", "Hello", sentAtMs = nowMs, expiresAtMs = nowMs + 60_000L, deliveryStatus = MessageEntity.STATUS_DELIVERED)
+          ),
       )
 
     composeRule.setContent {
@@ -852,8 +875,8 @@ class FloatingOverlayAndSoundTest {
         AmKaTheme(isArabic = localeState.isArabic) {
           ChatOverlayContent(
             uiState = state,
-            onMinimize = {},
-            onClose = {},
+            onMinimize = { minimized = true },
+            onClose = { closed = true },
             onSendMessage = {},
             onDraftChanged = {},
             onAcceptRequest = {},
@@ -867,18 +890,29 @@ class FloatingOverlayAndSoundTest {
     composeRule.waitForIdle()
     val rootBounds = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
     val sheetBounds = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
+    val listBounds = composeRule.onNodeWithTag("overlay_message_list").getUnclippedBoundsInRoot()
     assertEquals(rootBounds.left, sheetBounds.left)
     assertEquals(rootBounds.right, sheetBounds.right)
     assertEquals(rootBounds.top, sheetBounds.top)
     assertEquals(rootBounds.bottom, sheetBounds.bottom)
+    // Message list starts at the top behind the floating gradient scrim (no solid opaque header band).
+    assertEquals(rootBounds.top, listBounds.top)
+    composeRule.onNodeWithTag("overlay_header_scrim").assertIsDisplayed()
 
     val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
-    assertTrue("Expected 48dp avatar target, got $avatarBounds", avatarBounds.width.value >= 47.5f && avatarBounds.height.value >= 47.5f)
+    assertTrue("Expected 54dp floating avatar, got $avatarBounds", avatarBounds.width.value >= 53.5f && avatarBounds.height.value >= 53.5f)
     composeRule.onNodeWithTag("overlay_header_name").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("Active now").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_header_lock_icon").assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_close_button").assertIsDisplayed()
+
+    // Tapping floating avatar minimizes; tapping close closes.
+    composeRule.onNodeWithTag("overlay_header_avatar").performClick()
+    assertTrue(minimized)
+    assertFalse(closed)
+    composeRule.onNodeWithTag("overlay_close_button").performClick()
+    assertTrue(closed)
   }
 
   @Test
@@ -1035,16 +1069,16 @@ class FloatingOverlayAndSoundTest {
   }
 
   @Test
-  fun `overlay name matches ConversationScreen name in both Arabic and English locales`() {
+  fun `overlay name matches ConversationScreen name when authoritative profile is Arabic and LocalContact is stale Latin`() {
     val rawUid = "sdWcOgeUJDTt8JBCnAIUXzQZ8Sq1"
-    val contact = LocalContact(uid = rawUid, username = "amer", firstName = "عامر", lastName = "لعلام")
-    val profile = UserProfileDoc(uid = rawUid, firstName = "Ämëř", lastName = "ŁÄŁÄM", username = "amer")
+    val staleLatinContact = LocalContact(uid = rawUid, username = "amer", firstName = "Ämëř", lastName = "ŁÄŁÄM")
+    val arabicProfile = UserProfileDoc(uid = rawUid, firstName = "عامر", lastName = "لعلام", username = "amer")
     val resolved =
       PeerDisplayNameResolver.resolve(
         peerUid = rawUid,
-        localContact = contact,
-        profile = profile,
-        conversationNameSnapshot = rawUid,
+        localContact = staleLatinContact,
+        profile = arabicProfile,
+        conversationNameSnapshot = "Ämëř ŁÄŁÄM",
         hintDisplayName = "Ämëř ŁÄŁÄM",
       )
     assertEquals("عامر لعلام", resolved.displayName)
@@ -1096,6 +1130,128 @@ class FloatingOverlayAndSoundTest {
     assertEquals(1, overlayNameNodes.size)
     assertEquals("عامر لعلام", overlayNameNodes[0].config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.joinToString("") { it.text })
     composeRule.onNodeWithText("Ämëř ŁÄŁÄM").assertDoesNotExist()
+  }
+
+  @Test
+  fun `createLocalizedContext resolves Arabic and English overlay strings independently of system locale`() {
+    val (arCtx, arConfig) = createLocalizedContext(app, app.resources.configuration, Locale.forLanguageTag("ar"))
+    assertEquals("ar", arConfig.locales.get(0).language)
+    assertEquals("اكتب رسالة...", arCtx.getString(R.string.chat_overlay_input_hint))
+    assertEquals("تم حذف هذه الرسالة", arCtx.getString(R.string.chat_message_deleted))
+    assertEquals("متصل الآن", arCtx.getString(R.string.chat_overlay_active_now))
+    assertEquals("اليوم", arCtx.getString(R.string.chat_date_today))
+    assertEquals("أمس", arCtx.getString(R.string.chat_date_yesterday))
+
+    val (enCtx, enConfig) = createLocalizedContext(app, app.resources.configuration, Locale.forLanguageTag("en"))
+    assertEquals("en", enConfig.locales.get(0).language)
+    assertEquals("Message", enCtx.getString(R.string.chat_overlay_input_hint))
+    assertEquals("This message was deleted", enCtx.getString(R.string.chat_message_deleted))
+    assertEquals("Active now", enCtx.getString(R.string.chat_overlay_active_now))
+    assertEquals("Today", enCtx.getString(R.string.chat_date_today))
+    assertEquals("Yesterday", enCtx.getString(R.string.chat_date_yesterday))
+  }
+
+  @Test
+  fun `multiple overlays show only active fullscreen overlay with its own floating avatar`() {
+    val stateFlow =
+      MutableStateFlow(
+        ChatOverlayUiState(
+          selfUid = "uid_self",
+          peerUid = "peer_a",
+          peerName = "Alice",
+          peerFirstName = "Alice",
+          peerIsOnline = true,
+        )
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          val ui by stateFlow.collectAsState()
+          androidx.compose.runtime.key(ui.peerUid) {
+            ChatOverlayContent(
+              uiState = ui,
+              onMinimize = {},
+              onClose = {},
+              onSendMessage = {},
+              onDraftChanged = {},
+              onAcceptRequest = {},
+              onDeclineRequest = {},
+              onBlockRequest = {},
+            )
+          }
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    val rootA = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val sheetA = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
+    assertEquals(rootA, sheetA)
+    composeRule.onNodeWithText("Alice").assertIsDisplayed()
+    composeRule.onNodeWithText("Bob").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
+
+    stateFlow.value =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "peer_b",
+        peerName = "Bob",
+        peerFirstName = "Bob",
+        peerIsOnline = false,
+      )
+    composeRule.waitForIdle()
+    val rootB = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val sheetB = composeRule.onNodeWithTag("chat_overlay_sheet").getUnclippedBoundsInRoot()
+    assertEquals(rootB, sheetB)
+    composeRule.onNodeWithText("Bob").assertIsDisplayed()
+    composeRule.onNodeWithText("Alice").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun `composer stays above IME when fake bottom insets are visible`() {
+    val fakeImePx = MutableStateFlow(0.dp)
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "peer_a",
+        peerName = "Alice",
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          val imeDp by fakeImePx.collectAsState()
+          ChatOverlayContent(
+            uiState = state,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+            navigationInsets = WindowInsets(0.dp),
+            imeInsets = WindowInsets(bottom = imeDp),
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    val closedBottom = composeRule.onNodeWithTag("overlay_composer_bar").getUnclippedBoundsInRoot().bottom
+    val closedInputTop = composeRule.onNodeWithTag("overlay_message_input").getUnclippedBoundsInRoot().top
+
+    fakeImePx.value = 300.dp
+    composeRule.waitForIdle()
+    val openInputBottom = composeRule.onNodeWithTag("overlay_message_input").getUnclippedBoundsInRoot().bottom
+    val openInputTop = composeRule.onNodeWithTag("overlay_message_input").getUnclippedBoundsInRoot().top
+
+    assertTrue(
+      "Expected composer input to lift well above 300dp IME: closedTop=$closedInputTop openTop=$openInputTop openBottom=$openInputBottom closedBarBottom=$closedBottom",
+      openInputTop.value < closedInputTop.value - 250f && openInputBottom.value <= closedBottom.value - 290f,
+    )
   }
 
   private class FakeServicePort(var canDraw: Boolean) : ChatHeadServicePort {

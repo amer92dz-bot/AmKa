@@ -66,7 +66,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -210,6 +212,8 @@ fun ChatOverlayContent(
   onEditMessage: (String, String) -> Unit = { _, _ -> },
   onDeleteForMe: (String) -> Unit = {},
   onDeleteForBoth: (String) -> Unit = {},
+  navigationInsets: WindowInsets = WindowInsets.navigationBars,
+  imeInsets: WindowInsets = WindowInsets.ime,
   modifier: Modifier = Modifier,
 ) {
   var draft by rememberSaveable(uiState.peerUid) { mutableStateOf(uiState.draft) }
@@ -244,220 +248,51 @@ fun ChatOverlayContent(
     }
   }
 
-  val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
+  val density = LocalDensity.current
+  val statusBarTopDp = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+  val bottomInsets = navigationInsets.union(imeInsets)
+  val surfaceColor = MaterialTheme.colorScheme.surface
+  val bgColor = MaterialTheme.colorScheme.background
+  val minimizeDesc = stringResource(R.string.chat_overlay_minimize_desc)
+  val extraBannerTopPadding =
+    when {
+      uiState.isIncomingRequest -> 88.dp
+      uiState.isOutgoingPending -> 54.dp
+      else -> 0.dp
+    } + if (!uiState.errorMessage.isNullOrBlank()) 60.dp else 0.dp
+  val floatingTopClearance = statusBarTopDp + 82.dp + extraBannerTopPadding
+
+  val topScrimBrush =
+    remember(bgColor) {
+      Brush.verticalGradient(
+        0f to bgColor.copy(alpha = 0.88f),
+        0.6f to bgColor.copy(alpha = 0.56f),
+        1f to Color.Transparent,
+      )
+    }
 
   Box(
     modifier =
       modifier.fillMaxSize()
-        .background(MaterialTheme.colorScheme.background)
+        .background(bgColor)
         .testTag("chat_overlay_root"),
   ) {
     Column(
       modifier = Modifier.fillMaxSize().testTag("chat_overlay_sheet"),
     ) {
-      // Seamless edge-to-edge Messenger-style header bleeding under the status bar.
-      // Avatar tap minimizes back to bubble; no separate minimize button.
-      val minimizeDesc = stringResource(R.string.chat_overlay_minimize_desc)
-      Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth().testTag("overlay_header"),
-      ) {
-        Column(modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)) {
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Box(
-              modifier =
-                Modifier.minimumInteractiveComponentSize()
-                  .size(48.dp)
-                  .clickable(
-                    role = Role.Button,
-                    onClickLabel = minimizeDesc,
-                    onClick = onMinimize,
-                  )
-                  .semantics { contentDescription = minimizeDesc }
-                  .testTag("overlay_header_avatar"),
-              contentAlignment = Alignment.Center,
-            ) {
-              AmKaAvatar(
-                uid = uiState.peerUid,
-                displayName = displayPeerName,
-                firstName = uiState.peerFirstName,
-                photoUrl = uiState.peerPhotoUrl,
-                size = 48.dp,
-              )
-              if (effectiveIsOnline) {
-                Box(
-                  modifier =
-                    Modifier.align(Alignment.BottomEnd)
-                      .size(12.dp)
-                      .clip(CircleShape)
-                      .background(MaterialTheme.colorScheme.surface)
-                      .padding(2.dp)
-                      .testTag("overlay_peer_online_dot"),
-                ) {
-                  Box(
-                    modifier =
-                      Modifier.fillMaxSize()
-                        .clip(CircleShape)
-                        .background(onlineDotColor),
-                  )
-                }
-              }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(
-              modifier = Modifier.weight(1f),
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Text(
-                text = displayPeerName,
-                style =
-                  MaterialTheme.typography.titleMedium.copy(
-                    fontSize = 18.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                  ),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("overlay_header_name"),
-              )
-              val subtitleText =
-                when {
-                  effectiveIsTyping -> stringResource(R.string.chat_typing)
-                  effectiveIsOnline -> stringResource(R.string.chat_overlay_active_now)
-                  effectiveLastSeenMs != null -> formatLastSeenText(effectiveLastSeenMs)
-                  else -> null
-                }
-              if (subtitleText != null) {
-                val subtitleColor =
-                  when {
-                    effectiveIsTyping -> MaterialTheme.colorScheme.primary
-                    effectiveIsOnline -> onlineDotColor
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                  }
-                Text(
-                  text = subtitleText,
-                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                  color = subtitleColor,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.testTag("overlay_header_subtitle"),
-                )
-              }
-            }
-            Spacer(Modifier.width(4.dp))
-            Icon(
-              imageVector = Icons.Rounded.Lock,
-              contentDescription = null,
-              tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-              modifier = Modifier.size(13.dp).testTag("overlay_header_lock_icon"),
-            )
-            IconButton(
-              onClick = onClose,
-              modifier = Modifier.size(48.dp).testTag("overlay_close_button"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.chat_overlay_close_desc),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(22.dp),
-              )
-            }
-          }
-          HorizontalDivider(
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.14f),
-          )
-        }
-      }
-
-      if (uiState.isIncomingRequest) {
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
-          shape = MaterialTheme.shapes.medium,
-          modifier =
-            Modifier.fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp)
-              .testTag("overlay_request_banner"),
-        ) {
-          Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-          ) {
-            Text(
-              text = stringResource(R.string.chat_incoming_request_title),
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-            Text(
-              text = stringResource(R.string.chat_incoming_request_body, displayPeerName),
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSecondaryContainer,
-            )
-          }
-        }
-      } else if (uiState.isOutgoingPending) {
-        Surface(
-          color = MaterialTheme.colorScheme.surfaceVariant,
-          shape = MaterialTheme.shapes.small,
-          modifier =
-            Modifier.fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 8.dp)
-              .testTag("overlay_outgoing_pending_banner"),
-        ) {
-          Text(
-            text = stringResource(R.string.chat_outgoing_pending_banner, displayPeerName),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-          )
-        }
-      }
-
-      if (!uiState.errorMessage.isNullOrBlank()) {
-        Surface(
-          color = MaterialTheme.colorScheme.errorContainer,
-          shape = MaterialTheme.shapes.small,
-          modifier =
-            Modifier.fillMaxWidth()
-              .padding(horizontal = 12.dp, vertical = 6.dp)
-              .testTag("overlay_error_banner"),
-        ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Text(
-              text = uiState.errorMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-            )
-            IconButton(
-              onClick = onClearError,
-              modifier = Modifier.size(48.dp).testTag("overlay_error_dismiss"),
-            ) {
-              Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = stringResource(R.string.chat_overlay_close_desc),
-                tint = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.size(18.dp),
-              )
-            }
-          }
-        }
-      }
-
+      // Truly fullscreen chat area where messages glide under the floating Messenger-style
+      // avatar/name row and subtle translucent gradient scrim (no solid opaque header band).
       Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
         if (displayItems.isEmpty()) {
           Column(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 20.dp),
+            modifier =
+              Modifier.fillMaxSize()
+                .padding(
+                  start = 24.dp,
+                  end = 24.dp,
+                  top = floatingTopClearance,
+                  bottom = 20.dp,
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
           ) {
@@ -487,7 +322,13 @@ fun ChatOverlayContent(
           LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().testTag("overlay_message_list"),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            contentPadding =
+              PaddingValues(
+                start = 10.dp,
+                end = 10.dp,
+                top = floatingTopClearance,
+                bottom = 12.dp,
+              ),
           ) {
             items(displayItems, key = { it.key }) { item ->
               when (item) {
@@ -528,6 +369,232 @@ fun ChatOverlayContent(
                       groupedWithNext = item.groupedWithNext,
                     )
                   }
+                }
+              }
+            }
+          }
+        }
+
+        // Translucent top-to-bottom fade behind floating Messenger header elements.
+        Box(
+          modifier =
+            Modifier.align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .height(statusBarTopDp + 104.dp)
+              .background(topScrimBrush)
+              .testTag("overlay_header_scrim"),
+        )
+
+        Column(
+          modifier =
+            Modifier.align(Alignment.TopCenter)
+              .fillMaxWidth()
+              .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 8.dp)
+                .testTag("overlay_header"),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            // Floating chat-head-style circular avatar at top-start; tapping minimizes to bubble.
+            Box(
+              modifier =
+                Modifier.minimumInteractiveComponentSize()
+                  .size(54.dp)
+                  .clickable(
+                    role = Role.Button,
+                    onClickLabel = minimizeDesc,
+                    onClick = onMinimize,
+                  )
+                  .semantics { contentDescription = minimizeDesc }
+                  .testTag("overlay_header_avatar"),
+              contentAlignment = Alignment.Center,
+            ) {
+              Surface(
+                shape = CircleShape,
+                color = surfaceColor,
+                shadowElevation = 8.dp,
+                border = BorderStroke(2.dp, surfaceColor),
+                modifier = Modifier.size(54.dp),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  AmKaAvatar(
+                    uid = uiState.peerUid,
+                    displayName = displayPeerName,
+                    firstName = uiState.peerFirstName,
+                    photoUrl = uiState.peerPhotoUrl,
+                    size = 50.dp,
+                  )
+                }
+              }
+              if (effectiveIsOnline) {
+                Box(
+                  modifier =
+                    Modifier.align(Alignment.BottomEnd)
+                      .size(14.dp)
+                      .clip(CircleShape)
+                      .background(surfaceColor)
+                      .padding(2.dp)
+                      .testTag("overlay_peer_online_dot"),
+                ) {
+                  Box(
+                    modifier =
+                      Modifier.fillMaxSize()
+                        .clip(CircleShape)
+                        .background(onlineDotColor),
+                  )
+                }
+              }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(
+              modifier = Modifier.weight(1f),
+              verticalArrangement = Arrangement.Center,
+            ) {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+              ) {
+                Text(
+                  text = displayPeerName,
+                  style =
+                    MaterialTheme.typography.titleMedium.copy(
+                      fontSize = 18.sp,
+                      lineHeight = 22.sp,
+                      fontWeight = FontWeight.Bold,
+                    ),
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.weight(1f, fill = false).testTag("overlay_header_name"),
+                )
+                Icon(
+                  imageVector = Icons.Rounded.Lock,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                  modifier = Modifier.size(13.dp).testTag("overlay_header_lock_icon"),
+                )
+              }
+              val subtitleText =
+                when {
+                  effectiveIsTyping -> stringResource(R.string.chat_typing)
+                  effectiveIsOnline -> stringResource(R.string.chat_overlay_active_now)
+                  effectiveLastSeenMs != null -> formatLastSeenText(effectiveLastSeenMs)
+                  else -> null
+                }
+              if (subtitleText != null) {
+                val subtitleColor =
+                  when {
+                    effectiveIsTyping -> MaterialTheme.colorScheme.primary
+                    effectiveIsOnline -> onlineDotColor
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                  }
+                Text(
+                  text = subtitleText,
+                  style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                  color = subtitleColor,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.testTag("overlay_header_subtitle"),
+                )
+              }
+            }
+            Spacer(Modifier.width(8.dp))
+            // Floating circular close (X) button at top-end (48dp touch target, no solid bar).
+            Surface(
+              shape = CircleShape,
+              color = surfaceColor.copy(alpha = 0.76f),
+              shadowElevation = 4.dp,
+              modifier = Modifier.size(48.dp),
+            ) {
+              IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(48.dp).testTag("overlay_close_button"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = stringResource(R.string.chat_overlay_close_desc),
+                  tint = MaterialTheme.colorScheme.onSurface,
+                  modifier = Modifier.size(22.dp),
+                )
+              }
+            }
+          }
+
+          if (uiState.isIncomingRequest) {
+            Card(
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+              shape = MaterialTheme.shapes.medium,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 4.dp)
+                  .testTag("overlay_request_banner"),
+            ) {
+              Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+              ) {
+                Text(
+                  text = stringResource(R.string.chat_incoming_request_title),
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                  text = stringResource(R.string.chat_incoming_request_body, displayPeerName),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+              }
+            }
+          } else if (uiState.isOutgoingPending) {
+            Surface(
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              shape = MaterialTheme.shapes.small,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 4.dp)
+                  .testTag("overlay_outgoing_pending_banner"),
+            ) {
+              Text(
+                text = stringResource(R.string.chat_outgoing_pending_banner, displayPeerName),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              )
+            }
+          }
+
+          if (!uiState.errorMessage.isNullOrBlank()) {
+            Surface(
+              color = MaterialTheme.colorScheme.errorContainer,
+              shape = MaterialTheme.shapes.small,
+              modifier =
+                Modifier.fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 4.dp)
+                  .testTag("overlay_error_banner"),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = uiState.errorMessage,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onErrorContainer,
+                  modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                )
+                IconButton(
+                  onClick = onClearError,
+                  modifier = Modifier.size(48.dp).testTag("overlay_error_dismiss"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = stringResource(R.string.chat_overlay_close_desc),
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(18.dp),
+                  )
                 }
               }
             }
