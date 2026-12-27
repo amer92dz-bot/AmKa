@@ -84,6 +84,9 @@ class ChatHeadController(
   private val _overlaySessions = MutableStateFlow<Map<String, OverlaySession>>(emptyMap())
   val overlaySessions: StateFlow<Map<String, OverlaySession>> = _overlaySessions.asStateFlow()
 
+  private val _recentPeerOrder = MutableStateFlow<List<String>>(emptyList())
+  val recentPeerOrder: StateFlow<List<String>> = _recentPeerOrder.asStateFlow()
+
   private var hiddenBubbleForOverlay: ChatHeadBubble? = null
 
   private val _lastStartResult = MutableStateFlow<ChatHeadStartResult?>(null)
@@ -139,7 +142,17 @@ class ChatHeadController(
             bubble.copy(unreadCount = bubble.unreadCount.coerceAtLeast(1))
           }
         current.add(0, merged)
-        current.take(maxVisibleBubbles).also { _bubbles.value = it }
+        val inactiveCap = if (openOverlay != null) (maxVisibleBubbles - 1).coerceAtLeast(0) else maxVisibleBubbles
+        val trimmed = current.take(inactiveCap)
+        _bubbles.value = trimmed
+        val peerUid = merged.peerUid?.takeIf { it.isNotBlank() }
+        if (!merged.isGeneric && peerUid != null) {
+          val order = _recentPeerOrder.value.toMutableList()
+          order.remove(peerUid)
+          order.add(0, peerUid)
+          _recentPeerOrder.value = order.take(maxVisibleBubbles)
+        }
+        trimmed
       }
 
     if (updated.isEmpty()) {
@@ -206,7 +219,14 @@ class ChatHeadController(
       val existing = current.firstOrNull { it.id == bubble.id || it.peerUid == peerUid }
       current.removeAll { it.id == bubble.id || it.peerUid == peerUid }
       hiddenBubbleForOverlay = (existing ?: bubble).copy(unreadCount = 1)
-      _bubbles.value = current.take(maxVisibleBubbles)
+      // Keep active (1) + inactive strip bubbles <= maxVisibleBubbles to avoid orphaned bubbles without sessions.
+      val maxInactive = (maxVisibleBubbles - 1).coerceAtLeast(0)
+      _bubbles.value = current.take(maxInactive)
+
+      val order = _recentPeerOrder.value.toMutableList()
+      order.remove(peerUid)
+      order.add(0, peerUid)
+      _recentPeerOrder.value = order.take(maxVisibleBubbles)
 
       val existingSafeName =
         existing?.displayName
@@ -232,7 +252,14 @@ class ChatHeadController(
         )
       sessions[peerUid] = nextSession
       while (sessions.size > maxVisibleBubbles) {
-        val oldestKey = sessions.keys.firstOrNull { it != peerUid } ?: break
+        val currentOrder = _recentPeerOrder.value
+        val oldestKey =
+          sessions.keys
+            .filter { it != peerUid }
+            .maxByOrNull { key ->
+              val idx = currentOrder.indexOf(key)
+              if (idx < 0) Int.MAX_VALUE else idx
+            } ?: break
         sessions.remove(oldestKey)
       }
       _overlaySessions.value = sessions
@@ -291,6 +318,13 @@ class ChatHeadController(
           current.removeAll { it.id == restored.id || (restored.peerUid != null && it.peerUid == restored.peerUid) }
           current.add(0, restored)
           _bubbles.value = current.take(maxVisibleBubbles)
+          val restoredPeer = restored.peerUid?.takeIf { it.isNotBlank() }
+          if (restoredPeer != null) {
+            val order = _recentPeerOrder.value.toMutableList()
+            order.remove(restoredPeer)
+            order.add(0, restoredPeer)
+            _recentPeerOrder.value = order.take(maxVisibleBubbles)
+          }
         }
         _bubbles.value.isNotEmpty()
       }
@@ -323,9 +357,19 @@ class ChatHeadController(
         hiddenBubbleForOverlay = null
         if (active != null || hidden != null) {
           val sessions = LinkedHashMap(_overlaySessions.value)
-          if (active != null) sessions.remove(active.peerUid)
-          hidden?.peerUid?.let { sessions.remove(it) }
+          val removedPeers = HashSet<String>()
+          if (active != null) {
+            sessions.remove(active.peerUid)
+            removedPeers.add(active.peerUid)
+          }
+          hidden?.peerUid?.let {
+            sessions.remove(it)
+            removedPeers.add(it)
+          }
           _overlaySessions.value = sessions
+          if (removedPeers.isNotEmpty()) {
+            _recentPeerOrder.value = _recentPeerOrder.value.filterNot { it in removedPeers }
+          }
           _bubbles.value =
             _bubbles.value.filterNot {
               (active != null && (it.id == active.bubbleId || it.peerUid == active.peerUid)) ||
@@ -360,6 +404,8 @@ class ChatHeadController(
         _activeOverlay.value = null
         hiddenBubbleForOverlay = null
         _overlaySessions.value = emptyMap()
+        val remainingPeers = _bubbles.value.mapNotNullTo(HashSet()) { it.peerUid }
+        _recentPeerOrder.value = _recentPeerOrder.value.filter { it in remainingPeers }
         open
       }
     if (!hadOverlay) return
@@ -431,6 +477,11 @@ class ChatHeadController(
         sessions.entries.removeAll { it.value.bubbleId == bubbleId }
         _overlaySessions.value = sessions
         val remaining = _bubbles.value.filterNot { it.id == bubbleId }.also { _bubbles.value = it }
+        val activePeer = _activeOverlay.value?.peerUid
+        val keepPeers = remaining.mapNotNullTo(HashSet()) { it.peerUid }.apply {
+          if (!activePeer.isNullOrBlank()) add(activePeer)
+        }
+        _recentPeerOrder.value = _recentPeerOrder.value.filter { it in keepPeers }
         remaining.isNotEmpty() || _activeOverlay.value != null
       }
     if (!hasAnyContent) {
@@ -459,6 +510,7 @@ class ChatHeadController(
         val sessions = LinkedHashMap(_overlaySessions.value)
         sessions.remove(peerUid)
         _overlaySessions.value = sessions
+        _recentPeerOrder.value = _recentPeerOrder.value.filterNot { it == peerUid }
         val remaining =
           _bubbles.value.filterNot { it.peerUid == peerUid || it.id == peerUid }.also {
             _bubbles.value = it
@@ -484,6 +536,7 @@ class ChatHeadController(
       _bubbles.value = emptyList()
       _activeOverlay.value = null
       _overlaySessions.value = emptyMap()
+      _recentPeerOrder.value = emptyList()
       hiddenBubbleForOverlay = null
     }
     pendingServiceRetry = false

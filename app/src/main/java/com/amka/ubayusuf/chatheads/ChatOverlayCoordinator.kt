@@ -28,6 +28,17 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class OverlayConversationSummary(
+  val conversation: ConversationEntity,
+  val peerUid: String,
+  val displayName: String,
+  val firstName: String? = null,
+  val photoUrl: String? = null,
+  val isOnline: Boolean = false,
+  val lastSeenAtMs: Long? = null,
+  val isIncomingRequest: Boolean = false,
+)
+
 data class ChatOverlayUiState(
   val selfUid: String = "",
   val peerUid: String = "",
@@ -45,6 +56,8 @@ data class ChatOverlayUiState(
   val isBusy: Boolean = false,
   val errorMessage: String? = null,
   val draft: String = "",
+  val allConversations: List<OverlayConversationSummary> = emptyList(),
+  val totalUnreadConversations: Int = 0,
 )
 
 /**
@@ -70,14 +83,22 @@ class ChatOverlayCoordinator(
   private val _uiState = MutableStateFlow(ChatOverlayUiState())
   val uiState: StateFlow<ChatOverlayUiState> = _uiState.asStateFlow()
 
+  private val _isConversationsPanelOpen = MutableStateFlow(false)
+  val isConversationsPanelOpen: StateFlow<Boolean> = _isConversationsPanelOpen.asStateFlow()
+
   private val draftsByPeer = MutableStateFlow<Map<String, String>>(emptyMap())
   private val fetchedPeerProfile = MutableStateFlow<UserProfileDoc?>(null)
   private var lastFetchedPeerUid: String? = null
   private var observeJob: Job? = null
+  private var conversationsObserveJob: Job? = null
   private var typingClearJob: Job? = null
   private var lastTypingSentAtMs: Long = 0L
   private var activeTypingConvId: String? = null
   private var activeTypingPeerUid: String? = null
+
+  fun setConversationsPanelOpen(open: Boolean) {
+    _isConversationsPanelOpen.value = open
+  }
 
   private fun observeCachedMember(selfUid: String, peerUid: String): Flow<MemberEntity?> {
     val provider = databaseProvider ?: return flowOf(null)
@@ -88,6 +109,18 @@ class ChatOverlayCoordinator(
         return@flow
       }
       emitAll(db.memberDao().observeMember(peerUid))
+    }
+  }
+
+  private fun observeCachedMembers(selfUid: String): Flow<List<MemberEntity>> {
+    val provider = databaseProvider ?: return flowOf(emptyList())
+    return flow {
+      val db = runCatching { provider.getDatabaseForUser(selfUid) }.getOrNull()
+      if (db == null) {
+        emit(emptyList())
+        return@flow
+      }
+      emitAll(db.memberDao().observeApprovedMembers())
     }
   }
 
@@ -201,6 +234,7 @@ class ChatOverlayCoordinator(
                   } else {
                     null
                   }
+                val current = _uiState.value
                 ChatOverlayUiState(
                   selfUid = selfUid,
                   peerUid = overlay.peerUid,
@@ -215,9 +249,11 @@ class ChatOverlayCoordinator(
                   isPeerTyping = !isIncomingPending && peerTyping,
                   isIncomingRequest = isIncomingPending,
                   isOutgoingPending = isOutgoingPending,
-                  isBusy = _uiState.value.isBusy,
-                  errorMessage = _uiState.value.errorMessage,
+                  isBusy = current.isBusy,
+                  errorMessage = current.errorMessage,
                   draft = draftsByPeer.value[overlay.peerUid] ?: overlay.draft,
+                  allConversations = current.allConversations,
+                  totalUnreadConversations = current.totalUnreadConversations,
                 )
               }
             }
@@ -226,12 +262,99 @@ class ChatOverlayCoordinator(
             _uiState.value = next
           }
       }
+
+    conversationsObserveJob =
+      scope.launch {
+        combine(overlayState, _isConversationsPanelOpen) { overlay, panelOpen ->
+          (overlay != null) to panelOpen
+        }.flatMapLatest { (overlayActive, panelOpen) ->
+          val selfUid = selfUidProvider()?.takeIf { it.isNotBlank() }
+          if (!overlayActive || selfUid == null) {
+            _isConversationsPanelOpen.value = false
+            flowOf(emptyList())
+          } else {
+            combine(
+              chatRepo.observeConversations(selfUid).onStart { emit(emptyList()) },
+              prefsRepo.observeLocalContacts(selfUid).onStart { emit(emptyList()) },
+              observeCachedMembers(selfUid).onStart { emit(emptyList()) },
+            ) { convs, contacts, members ->
+              Triple(convs, contacts, members)
+            }.flatMapLatest { (convs, contacts, members) ->
+              val visibleConvs =
+                convs
+                  .filter { it.requestStatus != ConversationEntity.REQUEST_DECLINED }
+                  .sortedByDescending { it.lastMessageAtMs }
+              val liveOverviewsFlow =
+                if (panelOpen && visibleConvs.isNotEmpty() && authRepo != null) {
+                  authRepo
+                    .observeKnownPeerOverviews(
+                      currentUid = selfUid,
+                      peerUids = visibleConvs.map { it.peerUid },
+                      fallbackContacts = contacts.associateBy { it.uid },
+                    )
+                    .onStart { emit(emptyList()) }
+                } else {
+                  flowOf(emptyList())
+                }
+              liveOverviewsFlow.flatMapLatest { overviews ->
+                val contactsByUid = contacts.associateBy { it.uid }
+                val membersByUid = members.associateBy { it.uid }
+                val overviewsByUid = overviews.associateBy { it.profile.uid }
+                flowOf(
+                  visibleConvs.map { conv ->
+                    val overview = overviewsByUid[conv.peerUid]
+                    val profile = overview?.profile
+                    val resolved =
+                      PeerDisplayNameResolver.resolve(
+                        peerUid = conv.peerUid,
+                        localContact = contactsByUid[conv.peerUid],
+                        profile = profile,
+                        cachedMember = membersByUid[conv.peerUid],
+                        conversationNameSnapshot = conv.peerNameSnapshot,
+                      )
+                    val isIncomingPending =
+                      conv.requestStatus == ConversationEntity.REQUEST_INCOMING_PENDING
+                    OverlayConversationSummary(
+                      conversation = conv,
+                      peerUid = conv.peerUid,
+                      displayName = resolved.displayName,
+                      firstName = resolved.firstName ?: profile?.firstName,
+                      photoUrl = resolved.photoUrl ?: profile?.photoUrl,
+                      isOnline =
+                        !isIncomingPending &&
+                          overview?.isOnline == true &&
+                          profile?.hideOnlineStatus == false,
+                      lastSeenAtMs =
+                        if (!isIncomingPending && profile?.hideLastSeen == false) {
+                          overview.lastSeenAtMs
+                        } else {
+                          null
+                        },
+                      isIncomingRequest = isIncomingPending,
+                    )
+                  }
+                )
+              }
+            }
+          }
+        }.collect { summaries ->
+          _uiState.update { current ->
+            current.copy(
+              allConversations = summaries,
+              totalUnreadConversations = summaries.count { it.conversation.unreadCount > 0 },
+            )
+          }
+        }
+      }
   }
 
   fun stop() {
     clearTypingIndicator()
     observeJob?.cancel()
     observeJob = null
+    conversationsObserveJob?.cancel()
+    conversationsObserveJob = null
+    _isConversationsPanelOpen.value = false
   }
 
   fun sendMessage(rawText: String) {

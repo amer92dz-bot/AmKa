@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +59,7 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +71,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -80,6 +83,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amka.ubayusuf.R
@@ -233,6 +237,11 @@ fun ChatOverlayContent(
   onDeleteForBoth: (String) -> Unit = {},
   stripBubbles: List<OverlayStripBubble> = emptyList(),
   onSelectBubble: (OverlayStripBubble) -> Unit = {},
+  conversations: List<OverlayConversationSummary> = uiState.allConversations,
+  totalUnreadConversations: Int = uiState.totalUnreadConversations,
+  isConversationsPanelOpen: Boolean? = null,
+  onConversationsPanelOpenChanged: (Boolean) -> Unit = {},
+  onSelectConversation: (OverlayConversationSummary) -> Unit = {},
   navigationInsets: WindowInsets = WindowInsets.navigationBars,
   imeInsets: WindowInsets = WindowInsets.ime,
   modifier: Modifier = Modifier,
@@ -246,6 +255,14 @@ fun ChatOverlayContent(
 
   var actionMenuMessage by remember(uiState.peerUid) { mutableStateOf<MessageEntity?>(null) }
   var editingMessage by remember(uiState.peerUid) { mutableStateOf<MessageEntity?>(null) }
+  var internalPanelOpen by remember { mutableStateOf(false) }
+  val panelOpen = isConversationsPanelOpen ?: internalPanelOpen
+  val setPanelOpen: (Boolean) -> Unit = { open ->
+    if (isConversationsPanelOpen == null) {
+      internalPanelOpen = open
+    }
+    onConversationsPanelOpenChanged(open)
+  }
 
   val listState = rememberLazyListState()
   val fallbackName = stringResource(R.string.chat_overlay_family_member)
@@ -274,45 +291,15 @@ fun ChatOverlayContent(
   val sheetBackgroundColor = MaterialTheme.colorScheme.background
   val scrimColor = if (isDark) Color.Black.copy(alpha = 0.48f) else Color.Black.copy(alpha = 0.34f)
   val minimizeDesc = stringResource(R.string.chat_overlay_minimize_desc)
-  val activeBubbleFallback =
-    remember(
-      uiState.peerUid,
-      displayPeerName,
-      uiState.peerFirstName,
-      uiState.peerPhotoUrl,
-      effectiveIsOnline,
-    ) {
-      OverlayStripBubble(
-        id = uiState.peerUid,
-        peerUid = uiState.peerUid,
-        displayName = displayPeerName,
-        firstName = uiState.peerFirstName,
-        photoUrl = uiState.peerPhotoUrl,
-        unreadCount = 0,
-        isOnline = effectiveIsOnline,
-        isActive = true,
-      )
-    }
-  val effectiveStripBubbles =
-    remember(stripBubbles, activeBubbleFallback) {
-      if (stripBubbles.isEmpty()) {
-        listOf(activeBubbleFallback)
-      } else {
-        stripBubbles.map { bubble ->
-          if (bubble.peerUid == activeBubbleFallback.peerUid) {
-            bubble.copy(
-              displayName = displayPeerName,
-              firstName = uiState.peerFirstName ?: bubble.firstName,
-              photoUrl = uiState.peerPhotoUrl ?: bubble.photoUrl,
-              unreadCount = 0,
-              isOnline = effectiveIsOnline,
-              isActive = true,
-            )
-          } else {
-            bubble.copy(isActive = false)
-          }
-        }
-      }
+  val launcherDesc = stringResource(R.string.chat_overlay_launcher_desc)
+  // Hide the currently active peer's bubble from the top strip (its avatar remains in the sheet header only).
+  val inactiveStripBubbles =
+    remember(stripBubbles, uiState.peerUid) {
+      stripBubbles
+        .filter { it.peerUid.isNotBlank() && it.peerUid != uiState.peerUid && !it.isActive }
+        .distinctBy { it.peerUid }
+        .take((ChatHeadConstants.MAX_VISIBLE_BUBBLES - 1).coerceAtLeast(0))
+        .map { it.copy(isActive = false) }
     }
 
   Box(
@@ -322,86 +309,151 @@ fun ChatOverlayContent(
         .testTag("chat_overlay_root"),
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
-      // 1. Top floating chat-head bubble strip sitting above the rounded chat sheet.
-      Box(
-        modifier =
-          Modifier.fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .clickable(
-              interactionSource = remember { MutableInteractionSource() },
-              indication = null,
-              onClick = onMinimize,
-            )
-            .testTag("overlay_bubble_strip"),
-      ) {
-        LazyRow(
-          modifier = Modifier.fillMaxWidth(),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          verticalAlignment = Alignment.CenterVertically,
+      // 1. Top floating chat-head bubble strip physically anchored to the RIGHT edge regardless of LTR/RTL.
+      CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .windowInsetsPadding(WindowInsets.statusBars)
+              .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onMinimize,
+              )
+              .testTag("overlay_bubble_strip"),
+          contentAlignment = Alignment.CenterEnd,
         ) {
-          items(effectiveStripBubbles, key = { it.peerUid }) { bubble ->
-            val bubbleDesc =
-              if (bubble.isActive) minimizeDesc else bubble.displayName.ifBlank { fallbackName }
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+          ) {
+            if (inactiveStripBubbles.isNotEmpty()) {
+              LazyRow(
+                modifier = Modifier.weight(1f, fill = false),
+                reverseLayout = true,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                items(inactiveStripBubbles, key = { it.peerUid }) { bubble ->
+                  val bubbleDesc = bubble.displayName.ifBlank { fallbackName }
+                  Box(
+                    modifier =
+                      Modifier.minimumInteractiveComponentSize()
+                        .size(52.dp)
+                        .clickable(
+                          role = Role.Button,
+                          onClickLabel = bubbleDesc,
+                          onClick = {
+                            setPanelOpen(false)
+                            onSelectBubble(bubble)
+                          },
+                        )
+                        .semantics { contentDescription = bubbleDesc }
+                        .testTag("overlay_strip_bubble_${bubble.peerUid}"),
+                    contentAlignment = Alignment.Center,
+                  ) {
+                    Surface(
+                      shape = CircleShape,
+                      color = surfaceColor,
+                      shadowElevation = 4.dp,
+                      border = BorderStroke(1.5.dp, surfaceColor.copy(alpha = 0.9f)),
+                      modifier = Modifier.size(52.dp),
+                    ) {
+                      Box(contentAlignment = Alignment.Center) {
+                        AmKaAvatar(
+                          uid = bubble.peerUid,
+                          displayName = bubble.displayName.ifBlank { fallbackName },
+                          firstName = bubble.firstName,
+                          photoUrl = bubble.photoUrl,
+                          size = 46.dp,
+                        )
+                      }
+                    }
+                    if (bubble.isOnline) {
+                      Box(
+                        modifier =
+                          Modifier.align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(surfaceColor)
+                            .padding(2.dp)
+                            .testTag("overlay_strip_online_dot_${bubble.peerUid}"),
+                      ) {
+                        Box(
+                          modifier =
+                            Modifier.fillMaxSize()
+                              .clip(CircleShape)
+                              .background(onlineDotColor),
+                        )
+                      }
+                    } else if (bubble.unreadCount > 0) {
+                      Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.error,
+                        border = BorderStroke(1.5.dp, surfaceColor),
+                        modifier =
+                          Modifier.align(Alignment.TopEnd)
+                            .heightIn(min = 18.dp)
+                            .widthIn(min = 18.dp)
+                            .testTag("overlay_strip_unread_${bubble.peerUid}"),
+                      ) {
+                        Box(
+                          contentAlignment = Alignment.Center,
+                          modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                          Text(
+                            text = if (bubble.unreadCount > 9) "9+" else bubble.unreadCount.toString(),
+                            style =
+                              MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                              ),
+                            color = MaterialTheme.colorScheme.onError,
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+              Spacer(Modifier.width(10.dp))
+            }
+
+            // Main launcher bubble anchored at the physical far-right edge.
             Box(
               modifier =
                 Modifier.minimumInteractiveComponentSize()
                   .size(52.dp)
                   .clickable(
                     role = Role.Button,
-                    onClickLabel = bubbleDesc,
-                    onClick = {
-                      if (bubble.isActive) {
-                        onMinimize()
-                      } else {
-                        onSelectBubble(bubble)
-                      }
-                    },
+                    onClickLabel = launcherDesc,
+                    onClick = { setPanelOpen(!panelOpen) },
                   )
-                  .semantics { contentDescription = bubbleDesc }
-                  .testTag("overlay_strip_bubble_${bubble.peerUid}"),
+                  .semantics { contentDescription = launcherDesc }
+                  .testTag("overlay_launcher_bubble"),
               contentAlignment = Alignment.Center,
             ) {
               Surface(
                 shape = CircleShape,
-                color = surfaceColor,
-                shadowElevation = if (bubble.isActive) 8.dp else 4.dp,
-                border =
-                  if (bubble.isActive) {
-                    BorderStroke(2.5.dp, MaterialTheme.colorScheme.primary)
-                  } else {
-                    BorderStroke(1.5.dp, surfaceColor.copy(alpha = 0.9f))
-                  },
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shadowElevation = 6.dp,
+                border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
                 modifier = Modifier.size(52.dp),
               ) {
                 Box(contentAlignment = Alignment.Center) {
-                  AmKaAvatar(
-                    uid = bubble.peerUid,
-                    displayName = bubble.displayName.ifBlank { fallbackName },
-                    firstName = bubble.firstName,
-                    photoUrl = bubble.photoUrl,
-                    size = 46.dp,
+                  Icon(
+                    imageVector = Icons.Rounded.Forum,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(24.dp),
                   )
                 }
               }
-              if (bubble.isOnline) {
-                Box(
-                  modifier =
-                    Modifier.align(Alignment.BottomEnd)
-                      .size(13.dp)
-                      .clip(CircleShape)
-                      .background(surfaceColor)
-                      .padding(2.dp)
-                      .testTag("overlay_strip_online_dot_${bubble.peerUid}"),
-                ) {
-                  Box(
-                    modifier =
-                      Modifier.fillMaxSize()
-                        .clip(CircleShape)
-                        .background(onlineDotColor),
-                  )
-                }
-              } else if (!bubble.isActive && bubble.unreadCount > 0) {
+              if (totalUnreadConversations > 0) {
                 Surface(
                   shape = CircleShape,
                   color = MaterialTheme.colorScheme.error,
@@ -410,14 +462,14 @@ fun ChatOverlayContent(
                     Modifier.align(Alignment.TopEnd)
                       .heightIn(min = 18.dp)
                       .widthIn(min = 18.dp)
-                      .testTag("overlay_strip_unread_${bubble.peerUid}"),
+                      .testTag("overlay_launcher_unread_badge"),
                 ) {
                   Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                   ) {
                     Text(
-                      text = if (bubble.unreadCount > 9) "9+" else bubble.unreadCount.toString(),
+                      text = if (totalUnreadConversations > 9) "9+" else totalUnreadConversations.toString(),
                       style =
                         MaterialTheme.typography.labelSmall.copy(
                           fontSize = 10.sp,
@@ -1090,6 +1142,20 @@ fun ChatOverlayContent(
           }
         }
       }
+    }
+
+    if (panelOpen) {
+      ChatOverlayConversationsPanel(
+        conversations = conversations,
+        activePeerUid = uiState.peerUid,
+        onSelectConversation = { selected ->
+          setPanelOpen(false)
+          onSelectConversation(selected)
+        },
+        onDismiss = { setPanelOpen(false) },
+        navigationInsets = navigationInsets,
+        imeInsets = imeInsets,
+      )
     }
   }
 }

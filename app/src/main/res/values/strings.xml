@@ -352,6 +352,9 @@
     <string name="chat_date_yesterday">Yesterday</string>
     <string name="chat_open_in_floating_window">Open in floating window</string>
     <string name="chat_overlay_permission_required">Allow \"Display over other apps\" in Settings to open floating chat windows.</string>
+    <string name="chat_overlay_launcher_desc">All conversations</string>
+    <string name="chat_overlay_search_chats_hint">Search chats…</string>
+    <string name="chat_overlay_search_empty">No matching conversations.</string>
 
     <!-- Message Edit & Delete -->
     <string name="chat_action_edit">Edit</string>

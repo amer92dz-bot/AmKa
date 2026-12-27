@@ -960,8 +960,7 @@ class FloatingOverlayAndSoundTest {
   }
 
   @Test
-  fun `top floating bubble strip switches peers, shows unread badge, and minimizes on active bubble tap`() {
-    var minimizedCount = 0
+  fun `top floating bubble strip hides active peer, anchors right, shows unread badge, and switches peers`() {
     var selectedPeer: String? = null
     val state =
       ChatOverlayUiState(
@@ -973,6 +972,7 @@ class FloatingOverlayAndSoundTest {
       )
     val strip =
       listOf(
+        // Active peer passed defensively — UI MUST still hide it from the strip.
         OverlayStripBubble(
           id = "peer_a",
           peerUid = "peer_a",
@@ -991,6 +991,15 @@ class FloatingOverlayAndSoundTest {
           isOnline = false,
           isActive = false,
         ),
+        OverlayStripBubble(
+          id = "peer_c",
+          peerUid = "peer_c",
+          displayName = "Carol",
+          firstName = "Carol",
+          unreadCount = 0,
+          isOnline = true,
+          isActive = false,
+        ),
       )
 
     composeRule.setContent {
@@ -999,8 +1008,9 @@ class FloatingOverlayAndSoundTest {
           ChatOverlayContent(
             uiState = state,
             stripBubbles = strip,
+            totalUnreadConversations = 2,
             onSelectBubble = { selectedPeer = it.peerUid },
-            onMinimize = { minimizedCount++ },
+            onMinimize = {},
             onClose = {},
             onSendMessage = {},
             onDraftChanged = {},
@@ -1013,18 +1023,239 @@ class FloatingOverlayAndSoundTest {
     }
 
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertIsDisplayed()
-    composeRule.onNodeWithTag("overlay_strip_online_dot_peer_a", useUnmergedTree = true).assertIsDisplayed()
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").assertIsDisplayed()
+    // Active peer bubble MUST be hidden from the top strip while its sheet is open.
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_header_avatar").assertIsDisplayed()
+
+    val rootBounds = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val launcherBounds = composeRule.onNodeWithTag("overlay_launcher_bubble").getUnclippedBoundsInRoot()
+    val bobBounds = composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").getUnclippedBoundsInRoot()
+    val carolBounds = composeRule.onNodeWithTag("overlay_strip_bubble_peer_c").getUnclippedBoundsInRoot()
+
+    // Anchored to the physical RIGHT edge: launcher farthest right, then most-recent inactive (peer_b), then peer_c.
+    assertTrue("Expected launcher at physical right: launcher=$launcherBounds root=$rootBounds", rootBounds.right.value - launcherBounds.right.value <= 20f)
+    assertTrue("Expected peer_b left of launcher: bob=$bobBounds launcher=$launcherBounds", bobBounds.right <= launcherBounds.left)
+    assertTrue("Expected peer_c left of peer_b: carol=$carolBounds bob=$bobBounds", carolBounds.right <= bobBounds.left)
+
+    composeRule.onNodeWithTag("overlay_launcher_unread_badge", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithTag("overlay_strip_unread_peer_b", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_strip_online_dot_peer_c", useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText("3", useUnmergedTree = true).assertIsDisplayed()
 
     composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").performClick()
     assertEquals("peer_b", selectedPeer)
-    assertEquals(0, minimizedCount)
+  }
 
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").performClick()
-    assertEquals(1, minimizedCount)
+  @Test
+  fun `Arabic RTL overlay still anchors top strip and launcher bubble to the physical right side`() {
+    val state =
+      ChatOverlayUiState(
+        selfUid = "uid_self",
+        peerUid = "peer_a",
+        peerName = "عامر لعلام",
+        peerFirstName = "عامر",
+        peerIsOnline = true,
+      )
+    val strip =
+      listOf(
+        OverlayStripBubble(id = "peer_b", peerUid = "peer_b", displayName = "سارة", unreadCount = 1),
+        OverlayStripBubble(id = "peer_c", peerUid = "peer_c", displayName = "أحمد", unreadCount = 0),
+      )
+
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ARABIC) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = state,
+            stripBubbles = strip,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    val rootBounds = composeRule.onNodeWithTag("chat_overlay_root").getUnclippedBoundsInRoot()
+    val launcherBounds = composeRule.onNodeWithTag("overlay_launcher_bubble").getUnclippedBoundsInRoot()
+    val bobBounds = composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").getUnclippedBoundsInRoot()
+    val carolBounds = composeRule.onNodeWithTag("overlay_strip_bubble_peer_c").getUnclippedBoundsInRoot()
+
+    // In Arabic RTL, the top strip MUST NOT mirror to the left; launcher remains pinned to physical RIGHT.
+    assertTrue("Expected launcher pinned right in Arabic RTL: launcher=$launcherBounds root=$rootBounds", rootBounds.right.value - launcherBounds.right.value <= 20f)
+    assertTrue("Expected peer_b left of launcher in RTL: bob=$bobBounds launcher=$launcherBounds", bobBounds.right <= launcherBounds.left)
+    assertTrue("Expected peer_c left of peer_b in RTL: carol=$carolBounds bob=$bobBounds", carolBounds.right <= bobBounds.left)
+
+    // Meanwhile the chat sheet header below still mirrors properly for RTL.
+    val avatarBounds = composeRule.onNodeWithTag("overlay_header_avatar").getUnclippedBoundsInRoot()
+    val closeBounds = composeRule.onNodeWithTag("overlay_close_button").getUnclippedBoundsInRoot()
+    assertTrue("Expected header avatar on RTL right: avatar=$avatarBounds close=$closeBounds", avatarBounds.left > closeBounds.left)
+  }
+
+  @Test
+  fun `launcher bubble opens floating conversations panel sorted by last activity and switches peer on tap`() {
+    val now = System.currentTimeMillis()
+    val olderConv =
+      OverlayConversationSummary(
+        conversation =
+          ConversationEntity(
+            conversationId = "c_old",
+            peerUid = "peer_old",
+            peerNameSnapshot = "Old Friend",
+            lastMessagePreview = "Earlier note",
+            lastMessageAtMs = now - 600_000L,
+            unreadCount = 0,
+          ),
+        peerUid = "peer_old",
+        displayName = "Old Friend",
+      )
+    val newerConv =
+      OverlayConversationSummary(
+        conversation =
+          ConversationEntity(
+            conversationId = "c_new",
+            peerUid = "peer_new",
+            peerNameSnapshot = "New Friend",
+            lastMessagePreview = "Latest message",
+            lastMessageAtMs = now - 10_000L,
+            unreadCount = 4,
+          ),
+        peerUid = "peer_new",
+        displayName = "New Friend",
+        isOnline = true,
+      )
+
+    var selectedConvPeer: String? = null
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ENGLISH) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = ChatOverlayUiState(selfUid = "uid_self", peerUid = "peer_old", peerName = "Old Friend"),
+            conversations = listOf(olderConv, newerConv), // intentionally unsorted input
+            totalUnreadConversations = 1,
+            onSelectConversation = { selectedConvPeer = it.peerUid },
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("overlay_conversations_panel").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_launcher_bubble").performClick()
+
+    composeRule.onNodeWithTag("overlay_conversations_panel").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_conversations_panel_title").assertIsDisplayed()
+    composeRule.onNodeWithText("Chats").assertIsDisplayed()
+
+    val newerBounds = composeRule.onNodeWithTag("overlay_conv_row_peer_new").getUnclippedBoundsInRoot()
+    val olderBounds = composeRule.onNodeWithTag("overlay_conv_row_peer_old").getUnclippedBoundsInRoot()
+    assertTrue("Expected most recent conversation first: newer=$newerBounds older=$olderBounds", newerBounds.top < olderBounds.top)
+    composeRule.onNodeWithTag("overlay_conv_unread_peer_new", useUnmergedTree = true).assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_conv_online_dot_peer_new", useUnmergedTree = true).assertIsDisplayed()
+
+    // Search filters rows live
+    composeRule.onNodeWithTag("overlay_conversations_search_input").performTextInput("Old")
+    composeRule.onNodeWithTag("overlay_conv_row_peer_old").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_conv_row_peer_new").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_conversations_search_clear").performClick()
+    composeRule.onNodeWithTag("overlay_conv_row_peer_new").assertIsDisplayed()
+
+    // Tapping a row switches peer and closes the panel
+    composeRule.onNodeWithTag("overlay_conv_row_peer_new").performClick()
+    assertEquals("peer_new", selectedConvPeer)
+    composeRule.onNodeWithTag("overlay_conversations_panel").assertDoesNotExist()
+  }
+
+  @Test
+  fun `launcher conversations panel shows localized Arabic empty state when no conversations exist`() {
+    composeRule.setContent {
+      LocalizedLayoutProvider(appLanguage = AppLanguage.ARABIC) { localeState ->
+        AmKaTheme(isArabic = localeState.isArabic) {
+          ChatOverlayContent(
+            uiState = ChatOverlayUiState(selfUid = "uid_self", peerUid = "peer_a", peerName = "عامر"),
+            conversations = emptyList(),
+            isConversationsPanelOpen = true,
+            onMinimize = {},
+            onClose = {},
+            onSendMessage = {},
+            onDraftChanged = {},
+            onAcceptRequest = {},
+            onDeclineRequest = {},
+            onBlockRequest = {},
+          )
+        }
+      }
+    }
+
+    composeRule.waitForIdle()
+    composeRule.onNodeWithText("المحادثات").assertIsDisplayed()
+    composeRule.onNodeWithTag("overlay_conversations_empty").assertIsDisplayed()
+    composeRule.onNodeWithText("لا توجد محادثات بعد").assertIsDisplayed()
+  }
+
+  @Test
+  fun `controller recency ordering moves opened peer to front, hides active, restores on minimize, and enforces cap`() {
+    val port = FakeServicePort(canDraw = true)
+    val controller = ChatHeadController(port, maxVisibleBubbles = 5)
+    val a = ChatHeadBubble(id = "a", peerUid = "a", displayName = "A")
+    val b = ChatHeadBubble(id = "b", peerUid = "b", displayName = "B")
+    val c = ChatHeadBubble(id = "c", peerUid = "c", displayName = "C")
+    val d = ChatHeadBubble(id = "d", peerUid = "d", displayName = "D")
+    val e = ChatHeadBubble(id = "e", peerUid = "e", displayName = "E")
+    val f = ChatHeadBubble(id = "f", peerUid = "f", displayName = "F")
+
+    assertTrue(controller.openOverlay(a))
+    assertEquals(listOf("a"), controller.recentPeerOrder.value)
+    assertTrue(controller.bubbles.value.isEmpty())
+
+    // Opening B puts B at front; A moves to inactive strip at front.
+    assertTrue(controller.openOverlay(b))
+    assertEquals(listOf("b", "a"), controller.recentPeerOrder.value)
+    assertEquals(listOf("a"), controller.bubbles.value.map { it.peerUid })
+
+    // Opening C puts C at front; inactive strip is [B, A].
+    assertTrue(controller.openOverlay(c))
+    assertEquals(listOf("c", "b", "a"), controller.recentPeerOrder.value)
+    assertEquals(listOf("b", "a"), controller.bubbles.value.map { it.peerUid })
+
+    // Minimizing C restores C to the front -> [C, B, A].
+    controller.minimizeOverlay()
+    assertNull(controller.activeOverlay.value)
+    assertEquals(listOf("c", "b", "a"), controller.bubbles.value.map { it.peerUid })
+
+    // Reopening A hides A and leaves [C, B].
+    assertTrue(controller.openOverlay(a))
+    assertEquals(listOf("a", "c", "b"), controller.recentPeerOrder.value)
+    assertEquals(listOf("c", "b"), controller.bubbles.value.map { it.peerUid })
+
+    // Cap enforcement: opening D, E, F keeps total active (1) + inactive (4) == 5, dropping oldest.
+    assertTrue(controller.openOverlay(d))
+    assertTrue(controller.openOverlay(e))
+    assertTrue(controller.openOverlay(f))
+    assertEquals("f", controller.activeOverlay.value?.peerUid)
+    assertEquals(5, controller.recentPeerOrder.value.size)
+    assertEquals(listOf("f", "e", "d", "a", "c"), controller.recentPeerOrder.value)
+    assertEquals(4, controller.bubbles.value.size)
+    assertEquals(listOf("e", "d", "a", "c"), controller.bubbles.value.map { it.peerUid })
+    assertEquals(5, controller.overlaySessions.value.size)
+    assertFalse("b" in controller.overlaySessions.value)
+
+    // Minimizing F restores all 5 bubbles in exact recency order.
+    controller.minimizeOverlay()
+    assertEquals(5, controller.bubbles.value.size)
+    assertEquals(listOf("f", "e", "d", "a", "c"), controller.bubbles.value.map { it.peerUid })
   }
 
   @Test
@@ -1343,7 +1574,9 @@ class FloatingOverlayAndSoundTest {
     assertTrue(stripA.bottom <= sheetA.top)
     assertTrue(sheetA.top > rootA.top)
     assertEquals(rootA.bottom, sheetA.bottom)
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertIsDisplayed()
+    // Active peer bubble is hidden from the top strip; launcher remains visible on the right.
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_launcher_bubble").assertIsDisplayed()
     composeRule.onNodeWithText("Alice").assertIsDisplayed()
     composeRule.onNodeWithText("Bob").assertDoesNotExist()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertIsDisplayed()
@@ -1363,8 +1596,8 @@ class FloatingOverlayAndSoundTest {
     assertTrue(stripB.bottom <= sheetB.top)
     assertTrue(sheetB.top > rootB.top)
     assertEquals(rootB.bottom, sheetB.bottom)
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").assertIsDisplayed()
-    composeRule.onNodeWithTag("overlay_strip_bubble_peer_a").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_strip_bubble_peer_b").assertDoesNotExist()
+    composeRule.onNodeWithTag("overlay_launcher_bubble").assertIsDisplayed()
     composeRule.onNodeWithText("Bob").assertIsDisplayed()
     composeRule.onNodeWithText("Alice").assertDoesNotExist()
     composeRule.onNodeWithTag("overlay_peer_online_dot", useUnmergedTree = true).assertDoesNotExist()
